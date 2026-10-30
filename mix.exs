@@ -12,7 +12,11 @@ defmodule Macaw.Auth.MixProject do
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       deps: deps(),
-      aliases: ["auth.verify": &verify_models/1],
+      aliases: [
+        # A Hex package is built only from the clean, pushed release tag (dco-tek/macaw/macaw#190).
+        "hex.publish": ["cmd elixir ci/release_guard.exs #{@version}", "hex.publish"],
+        "auth.verify": &verify_models/1
+      ],
       description:
         "Authentication for Phoenix hosts: a narrow contract with a native backend " <>
           "(passwords, LDAP, hashed sessions, throttling, TOTP).",
