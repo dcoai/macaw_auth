@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- CI runs the family's dependency advisories guard (`ci/advisories.exs`, with a reasoned allowlist that defaults empty), so a locked package with a security advisory, or a retired one, fails the pipeline; phoenix_html is locked at 4.4.0 (EEF-CVE-2026-117645) (#17, macaw#214).
+
 ## v0.5.0 (2026-10-29)
 
 Breaking. What apu needs to move onto macaw_auth (macaw#93, #101), the external id as a term (macaw#188), and `macaw_host ~> 0.3.0`.
