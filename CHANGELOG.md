@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- surfex `~> 0.11.0` (dev and test only): `mix surfex.status` reports what it did under 0.10.0, its triangle gaps now grouped by spec file; `.surfex.exs` passes 0.11's key validation unchanged (#19).
 - CI runs the family's dependency advisories guard (`ci/advisories.exs`, with a reasoned allowlist that defaults empty), so a locked package with a security advisory, or a retired one, fails the pipeline; phoenix_html is locked at 4.4.0 (EEF-CVE-2026-117645) (#17, macaw#214).
 
 ## v0.5.0 (2026-10-29)
