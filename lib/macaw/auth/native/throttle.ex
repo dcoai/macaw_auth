@@ -298,8 +298,7 @@ defmodule Macaw.Auth.Native.Throttle do
     case options(opts) do
       {:ok, opts} ->
         state = %{every: opts[:sweep_every_ms], sweep: opts[:sweep], clock: clock(opts)}
-        schedule(state)
-        {:ok, state}
+        {:ok, schedule(state)}
 
       {:error, faults} ->
         {:stop, {:invalid_options, faults}}
@@ -344,10 +343,12 @@ defmodule Macaw.Auth.Native.Throttle do
       {:error, _no_native_backend} -> 0
     end
 
-    schedule(state)
-    {:noreply, state}
+    {:noreply, schedule(state)}
   end
 
-  defp schedule(%{sweep: false}), do: :ok
-  defp schedule(%{every: every}), do: Process.send_after(self(), :sweep, every)
+  # The state, with the timer of its next sweep: nil when `sweep: false`.
+  defp schedule(%{sweep: false} = state), do: Map.put(state, :timer, nil)
+
+  defp schedule(%{every: every} = state),
+    do: Map.put(state, :timer, Process.send_after(self(), :sweep, every))
 end

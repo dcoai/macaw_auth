@@ -368,11 +368,14 @@ defmodule Macaw.Auth.Native.ThrottleTest do
       :ok = Supervisor.terminate_child(Macaw.Auth.Supervisor, Throttle)
       on_exit(fn -> {:ok, _} = Supervisor.restart_child(Macaw.Auth.Supervisor, Throttle) end)
 
+      # No timer at all with `sweep: false`; one, by default.
       {:ok, idle} = Throttle.start_link(sweep: false)
-      assert :sys.get_state(idle).sweep == false
-      Process.sleep(30)
-      assert {:messages, []} = Process.info(idle, :messages)
+      assert %{sweep: false, timer: nil} = :sys.get_state(idle)
       :ok = GenServer.stop(idle)
+
+      {:ok, sweeping} = Throttle.start_link([])
+      assert is_reference(:sys.get_state(sweeping).timer)
+      :ok = GenServer.stop(sweeping)
 
       Process.flag(:trap_exit, true)
 
