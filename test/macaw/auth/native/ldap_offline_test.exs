@@ -256,6 +256,79 @@ defmodule Macaw.Auth.Native.Source.Ldap.OfflineTest do
                Ldap.parse(example, [])
     end
 
+    @tag verifies: "ldap-trust-store"
+    test "the trust store is read at parse, once, and its absence refuses the source (#59)" do
+      tls = %{type: :ldap, name: "nas", host: "ldap", user_dn_template: "uid={username}"}
+      test = self()
+
+      loader = fn answer ->
+        fn ->
+          send(test, :loaded)
+          answer
+        end
+      end
+
+      # No cacertfile: the system's store, read by the loader, once.
+      assert {:ok, %Ldap{cacerts: [:a, :b]} = source} =
+               Ldap.parse(tls, system_cacerts: loader.({:ok, [:a, :b]}))
+
+      assert_received :loaded
+      assert Ldap.tls_options(source)[:cacerts] == [:a, :b]
+      refute_received :loaded
+
+      # No store: refused, named, for LDAPS and for StartTLS alike.
+      for failed <- [{:error, :enoent}, {:ok, []}],
+          transport <- [%{}, %{ssl: false, starttls: true}] do
+        assert Ldap.parse(Map.merge(tls, transport), system_cacerts: loader.(failed)) ==
+                 {:error,
+                  "sources[nas].cacertfile: is not set, and no system CA certificates were " <>
+                    "found: set cacertfile"}
+
+        assert_received :loaded
+      end
+
+      # Without TLS or without verification, no store is read and none is needed.
+      for unread <- [%{ssl: false, allow_plaintext: true}, %{verify_peer: false}] do
+        assert {:ok, %Ldap{cacerts: nil}} =
+                 Ldap.parse(Map.merge(tls, unread), system_cacerts: loader.({:error, :enoent}))
+
+        refute_received :loaded
+      end
+
+      # A cacertfile: its certificates, the store unread.
+      assert {:ok, %Ldap{cacerts: [der]}} =
+               Ldap.parse(Map.put(tls, :cacertfile, @ca), system_cacerts: loader.({:ok, []}))
+
+      assert [{:Certificate, ^der, _}] = @ca |> File.read!() |> :public_key.pem_decode()
+      refute_received :loaded
+
+      # A file that holds no certificate, or a block that isn't one, is refused.
+      dir = Path.join(System.tmp_dir!(), "macaw_auth_ca_#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+
+      for {file, text} <- [
+            {"empty.pem", ""},
+            {"key.pem", "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"},
+            {"junk.pem", "-----BEGIN CERTIFICATE-----\n%%%%\n-----END CERTIFICATE-----\n"}
+          ] do
+        path = Path.join(dir, file)
+        File.write!(path, text)
+
+        assert Ldap.parse(Map.put(tls, :cacertfile, path), []) ==
+                 {:error, "sources[nas].cacertfile: #{path} holds no PEM certificate"}
+      end
+
+      # Through the backend's configuration, so it refuses boot.
+      assert {:error, "sources[nas].cacertfile: is not set" <> _} =
+               Macaw.Auth.Native.Config.parse([repo: Macaw.Auth.Test.Repo, sources: [tls]],
+                 system_cacerts: loader.({:error, :enoent})
+               )
+
+      # A struct made without parsing verifies against nothing, closed.
+      assert Ldap.tls_options(%Ldap{name: "x", host: "ldap"})[:cacerts] == []
+    end
+
     @tag verifies: "auth-ldap-config"
     test "the connection keys, their defaults and checks, by source and key" do
       # Ldap.parse/2 is Config.parse/2.

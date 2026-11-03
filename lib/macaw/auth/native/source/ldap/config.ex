@@ -6,7 +6,8 @@ defmodule Macaw.Auth.Native.Source.Ldap.Config do
 
   - **Connection:** `host` (required), `port` (636), `ssl` (true),
     `starttls` (false), `allow_plaintext` (false), `verify_peer` (true),
-    `cacertfile` (the system's CAs when absent), `timeout_ms` (5000).
+    `cacertfile` (the system's CAs when absent; either is read here, and a
+    source finding no certificate is refused, #59), `timeout_ms` (5000).
     `allow_plaintext: false` refuses a source with neither `ssl` nor
     `starttls`, because its bind would send passwords in the clear;
     setting it true is an explicit, visible decision.
@@ -64,6 +65,7 @@ defmodule Macaw.Auth.Native.Source.Ldap.Config do
          :ok <- transport(ssl, starttls, plaintext, name),
          {:ok, verify} <- Settings.bool(s, :verify_peer, true, name),
          {:ok, cacertfile} <- cacertfile(s, name),
+         {:ok, cacerts} <- cacerts(ssl or starttls, verify, cacertfile, name, context),
          {:ok, timeout} <- Settings.int(s, :timeout_ms, 5000, 1..600_000, name),
          {:ok, finding} <- finding(s, name, context),
          {:ok, attrs} <- attrs(s, name),
@@ -84,6 +86,7 @@ defmodule Macaw.Auth.Native.Source.Ldap.Config do
              allow_plaintext: plaintext,
              verify_peer: verify,
              cacertfile: cacertfile,
+             cacerts: cacerts,
              timeout_ms: timeout,
              groups: groups,
              required_group: required,
@@ -122,6 +125,60 @@ defmodule Macaw.Auth.Native.Source.Ldap.Config do
       _ ->
         Settings.fail(name, :cacertfile, "must be a path")
     end
+  end
+
+  # The certificates TLS verifies the directory against, read once, here (#59): a
+  # `cacertfile`'s, or the system's store. Read at each connect, a node with no store
+  # (a slim image without ca-certificates) crashed every sign-in, and the chain never
+  # reached the local source; read here, that refuses boot, named. None without TLS or
+  # without verification. The store's loader is the context's `:system_cacerts`, a
+  # zero-arity function answering `{:ok, certs} | {:error, reason}`, for tests.
+  defp cacerts(false = _tls, _verify, _file, _name, _context), do: {:ok, nil}
+  defp cacerts(_tls, false = _verify, _file, _name, _context), do: {:ok, nil}
+
+  defp cacerts(true, true, nil, name, context) do
+    loader = Keyword.get(context, :system_cacerts, &system_cacerts/0)
+
+    case loader.() do
+      {:ok, [_ | _] = certs} ->
+        {:ok, certs}
+
+      _none ->
+        Settings.fail(
+          name,
+          :cacertfile,
+          "is not set, and no system CA certificates were found: set cacertfile"
+        )
+    end
+  end
+
+  defp cacerts(true, true, path, name, _context) do
+    with {:ok, pem} <- File.read(path),
+         [_ | _] = ders <- pem_certificates(pem) do
+      {:ok, ders}
+    else
+      _none -> Settings.fail(name, :cacertfile, "#{path} holds no PEM certificate")
+    end
+  end
+
+  defp system_cacerts do
+    case :public_key.cacerts_load() do
+      :ok -> {:ok, :public_key.cacerts_get()}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Each PEM certificate block's DER bytes; a block that isn't base64 is no certificate.
+  # Decoded here rather than by `:public_key.pem_decode/1`, which raises on such a block.
+  defp pem_certificates(pem) do
+    ~r/-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----/s
+    |> Regex.scan(pem, capture: :all_but_first)
+    |> Enum.flat_map(fn [body] ->
+      case Base.decode64(String.replace(body, ~r/\s/, "")) do
+        {:ok, der} when der != "" -> [der]
+        _ -> []
+      end
+    end)
   end
 
   # Exactly one of the two ways to find the user's DN.

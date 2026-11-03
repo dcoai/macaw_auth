@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fixed, breaking for a host without CA certificates:** an LDAP source reads its CA certificates (its `cacertfile`'s, or the system's store) when it is parsed, not at each connect. A node with no system store and no `cacertfile` (a slim image without `ca-certificates`) crashed every sign-in, the local source included; it now refuses boot, `"sources[<name>].cacertfile: is not set, and no system CA certificates were found: set cacertfile"`, as does a `cacertfile` holding no PEM certificate. `mix macaw_auth.ldap.check`'s TLS step names what it verified against (#70, #59).
 - **Security:** a posixGroup (`member_attr: "memberUid"`) is searched by the signed-in user's own `username_attr` value, the one the username was resolved from, never the entry's first: an entry whose self-writable `uid` lists another user's name first no longer passes that user's `required_group` or takes their mapped roles (#69, #57).
 - **CI:** a `raises` job runs the family's `ci/raises.exs` over `lib/` against `ci/raises_allowlist.exs` (four `!` twins and four Mix tasks), so a new raise outside the list fails the pipeline (#56, #21).
 - **Fixed:** `Macaw.Auth.Native.authenticate/2` refuses credentials that are not a map or keyword list (`{:error, :invalid_credentials}`) where it raised; properties over generated malformed input prove the sign-in, session, request, configuration and LDAP readers answer values (#55, #21).

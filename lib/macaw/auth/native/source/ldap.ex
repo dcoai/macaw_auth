@@ -61,6 +61,7 @@ defmodule Macaw.Auth.Native.Source.Ldap do
     :name,
     :host,
     :cacertfile,
+    :cacerts,
     :user_dn_template,
     :search,
     :bind_password,
@@ -254,19 +255,17 @@ defmodule Macaw.Auth.Native.Source.Ldap do
   @doc false
   def tls_options(%{verify_peer: false}), do: [verify: :verify_none]
 
+  # The certificates are the source's, read when it was parsed (#59), never loaded here:
+  # a connect makes no call that can fail for want of them. A struct made without
+  # parsing holds none, and verifies against none, so its TLS fails, closed.
   def tls_options(source) do
-    cacerts =
-      case source.cacertfile do
-        nil -> [cacerts: :public_key.cacerts_get()]
-        path -> [cacertfile: String.to_charlist(path)]
-      end
-
     [
       verify: :verify_peer,
       server_name_indication: String.to_charlist(source.host),
       customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)],
-      depth: 3
-    ] ++ cacerts
+      depth: 3,
+      cacerts: source.cacerts || []
+    ]
   end
 
   # ── The DN and the password ────────────────────────────────────────────
@@ -515,11 +514,23 @@ defmodule Macaw.Auth.Native.Source.Ldap do
         else: "certificate NOT verified (verify_peer: false)"
 
     cond do
-      source.ssl -> "LDAPS, #{verify}"
-      source.starttls -> "StartTLS, #{verify}"
+      source.ssl -> "LDAPS, #{verify}#{trust(source)}"
+      source.starttls -> "StartTLS, #{verify}#{trust(source)}"
       true -> "plain LDAP: passwords are sent unencrypted (allow_plaintext: true)"
     end
   end
+
+  # What TLS verifies the directory against: the file's certificates or the system's.
+  defp trust(%{verify_peer: false}), do: ""
+
+  defp trust(%{cacertfile: nil, cacerts: certs}),
+    do: ", against the system's CA certificates (#{length(certs || [])})"
+
+  defp trust(%{cacertfile: path, cacerts: certs}),
+    do: ", against #{path} (#{length(certs || [])} #{plural(length(certs || []))})"
+
+  defp plural(1), do: "certificate"
+  defp plural(_), do: "certificates"
 
   defp diagnosed(conn, source, username, password) do
     user_steps = [

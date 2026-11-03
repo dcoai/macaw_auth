@@ -288,7 +288,11 @@ defmodule Macaw.Auth.Native.Source.LdapTest do
            ]
 
     assert Enum.all?(steps, &(elem(&1, 1) == :ok))
-    assert {"TLS", :ok, "StartTLS, certificate and hostname verified"} = Enum.at(steps, 1)
+
+    assert {"TLS", :ok,
+            "StartTLS, certificate and hostname verified, against " <> @ca <> " (1 certificate)"} =
+             Enum.at(steps, 1)
+
     assert {"roles", :ok, "admin"} = List.last(steps)
     refute inspect(steps) =~ "alice-password"
 
@@ -344,13 +348,15 @@ defmodule Macaw.Auth.Native.Source.LdapTest do
       refute log =~ "alice-password"
       refute log =~ "bob-password"
 
-      # The chain and the hostname are verified, with SNI and depth 3, against
-      # cacertfile or the system's CAs; verify_peer: false turns it off.
+      # The chain and the hostname are verified, with SNI and depth 3, against the
+      # certificates the source read when parsed, cacertfile's or the system's (#59);
+      # verify_peer: false turns it off.
       options = Ldap.tls_options(nas())
       assert options[:verify] == :verify_peer
       assert options[:server_name_indication] == String.to_charlist(host())
       assert options[:depth] == 3
-      assert options[:cacertfile] == String.to_charlist(@ca)
+      assert [_] = options[:cacerts]
+      assert options[:cacerts] == nas().cacerts
       assert [_ | _] = Ldap.tls_options(nas(%{cacertfile: nil}))[:cacerts]
       assert [_ | _] = options[:customize_hostname_check][:match_fun] |> List.wrap()
       assert Ldap.tls_options(nas(%{verify_peer: false})) == [verify: :verify_none]
@@ -463,7 +469,7 @@ defmodule Macaw.Auth.Native.Source.LdapTest do
     test "diagnose names each transport and search, and the task prints a line a step" do
       ldaps = nas(%{ssl: true, starttls: false, port: ldaps_port()})
 
-      assert {"TLS", :ok, "LDAPS, certificate and hostname verified"} =
+      assert {"TLS", :ok, "LDAPS, certificate and hostname verified, against " <> _} =
                Enum.at(Ldap.diagnose(ldaps, "bob", "bob-password"), 1)
 
       plain = nas(%{starttls: false, allow_plaintext: true})

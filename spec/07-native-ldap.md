@@ -109,7 +109,13 @@ a search source with bind_password "hunter2-secret" inspects without "hunter2"
 - **StartTLS** (`starttls: true`): a plain connect (failing, `:connect_failed`), then `:eldap.start_tls/3` (failing, the connection closed and **`:tls_failed`**).
 - **Plain LDAP** only with `allow_plaintext: true`; otherwise **`:plaintext_refused`**, before any connection.
 
-**TLS verifies the certificate chain and the hostname** (`verify: :verify_peer`, the HTTPS hostname match, SNI with the configured host, `depth: 3`), against `cacertfile` or, without one, the system's CAs (`:public_key.cacerts_get/0`). **`verify_peer: false`** turns that off (`verify: :verify_none`), and `diagnose/3` says so (§7).
+**TLS verifies the certificate chain and the hostname** (`verify: :verify_peer`, the HTTPS hostname match, SNI with the configured host, `depth: 3`), against `cacertfile` or, without one, the system's CAs. **`verify_peer: false`** turns that off (`verify: :verify_none`), and `diagnose/3` says so (§7).
+
+**The certificates are read when the source is parsed, never at a connect** (#59): a `cacertfile`'s PEM certificates, or the system's store (`:public_key.cacerts_load/0`), carried on the source (`cacerts`) for every connect. A source with TLS and verification on whose `cacertfile` holds no PEM certificate, or that has none and finds no system store (a slim image without `ca-certificates`), **is refused, so the configuration refuses boot**: `"sources[nas].cacertfile: is not set, and no system CA certificates were found: set cacertfile"`. Read at each connect, a node with no store crashed every sign-in, and the chain never reached the local source (§6). Without TLS, or with `verify_peer: false`, nothing is read. `diagnose/3`'s TLS step names what it verified against: the file and its count of certificates, or the system's store and its count.
+
+```test:ldap-trust-store
+with no cacertfile the system's store is read once, at parse, and tls_options carries it; a loader finding none refuses LDAPS and StartTLS sources naming sources[nas].cacertfile, and so the backend's configuration; plain or unverified sources read none; a cacertfile's one certificate is its DER; an empty file, a key and a block that isn't base64 hold no PEM certificate; an unparsed struct verifies against none
+```
 
 A directory that can't be reached, whose TLS fails, or that refuses a search is **logged as a warning naming the source**, `"LDAP source nas: <explanation> (<host>:<port>)"`. Passwords are never logged.
 
