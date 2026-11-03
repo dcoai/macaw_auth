@@ -16,7 +16,12 @@ defmodule Macaw.Auth.Test.FakeLdap do
     default, for any bind). Any other bind's group search finds nothing, as
     a directory restricting reads does;
   - `bases`: the DNs a subtree search may start from (`:any`, the default);
-    one from any other answers `noSuchObject`, as a base that doesn't exist.
+    one from any other answers `noSuchObject`, as a base that doesn't exist;
+  - `fail`: result codes to answer instead (`%{bind: %{dn => code}, search:
+    %{base => code}, start_tls: code}`): a bind of that DN, a search from that
+    base, a StartTLS request. `:referral` carries a referral URL, as a directory
+    that sends the request to another server does. A StartTLS request with no
+    code configured is `:unavailable` (the fake speaks no TLS).
 
   It tells the process that started it each bind, `{:fake_ldap, :bind, dn,
   password}`, and each group search, `{:fake_ldap, :group_search, bound_dn}`.
@@ -31,7 +36,7 @@ defmodule Macaw.Auth.Test.FakeLdap do
 
     directory =
       Map.merge(
-        %{binds: %{}, entries: %{}, groups: [], group_readers: :anyone, bases: :any},
+        %{binds: %{}, entries: %{}, groups: [], group_readers: :anyone, bases: :any, fail: %{}},
         directory
       )
 
@@ -99,19 +104,37 @@ defmodule Macaw.Auth.Test.FakeLdap do
     {dn, password} = {to_string(dn), to_string(password)}
     send(owner, {:fake_ldap, :bind, dn, password})
 
-    case Map.fetch(dir.binds, dn) do
-      {:ok, ^password} -> {:reply, [bind_response(:success)], dn}
+    case {get_in(dir.fail, [:bind, dn]), Map.fetch(dir.binds, dn)} do
+      {code, _} when code != nil -> {:reply, [bind_response(code)], nil}
+      {nil, {:ok, ^password}} -> {:reply, [bind_response(:success)], dn}
       _ -> {:reply, [bind_response(:invalidCredentials)], nil}
     end
+  end
+
+  defp handle({:extendedReq, {:ExtendedRequest, _oid, _value}}, dir, _owner, bound) do
+    code = Map.get(dir.fail, :start_tls, :unavailable)
+
+    {:reply,
+     [
+       {:extendedResp,
+        {:ExtendedResponse, code, "", "", referral(code), :asn1_NOVALUE, :asn1_NOVALUE}}
+     ], bound}
   end
 
   defp handle({:searchRequest, request}, dir, owner, bound) do
     {:SearchRequest, base, scope, _deref, _size, _time, _types, filter, _attrs} = request
     base = to_string(base)
 
-    if dir.bases != :any and scope == :wholeSubtree and base not in dir.bases,
-      do: {:reply, [{:searchResDone, result(:noSuchObject)}], bound},
-      else: {:reply, found(dir, owner, bound, base, scope, filter), bound}
+    cond do
+      code = get_in(dir.fail, [:search, base]) ->
+        {:reply, [{:searchResDone, result(code)}], bound}
+
+      dir.bases != :any and scope == :wholeSubtree and base not in dir.bases ->
+        {:reply, [{:searchResDone, result(:noSuchObject)}], bound}
+
+      true ->
+        {:reply, found(dir, owner, bound, base, scope, filter), bound}
+    end
   end
 
   defp handle({:unbindRequest, _}, _dir, _owner, _bound), do: :close
@@ -159,7 +182,10 @@ defmodule Macaw.Auth.Test.FakeLdap do
   end
 
   defp bind_response(code),
-    do: {:bindResponse, {:BindResponse, code, "", "", :asn1_NOVALUE, :asn1_NOVALUE}}
+    do: {:bindResponse, {:BindResponse, code, "", "", referral(code), :asn1_NOVALUE}}
 
-  defp result(code), do: {:LDAPResult, code, "", "", :asn1_NOVALUE}
+  defp result(code), do: {:LDAPResult, code, "", "", referral(code)}
+
+  defp referral(:referral), do: [~c"ldap://other.example.test/dc=elsewhere"]
+  defp referral(_code), do: :asn1_NOVALUE
 end

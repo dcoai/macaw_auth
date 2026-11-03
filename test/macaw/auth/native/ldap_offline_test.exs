@@ -583,7 +583,8 @@ defmodule Macaw.Auth.Native.Source.Ldap.OfflineTest do
             :plaintext_refused,
             :connect_failed,
             :tls_failed,
-            :search_failed
+            :search_failed,
+            :referral
           ],
           source <- [direct, by_search],
           do: refute(Ldap.knows?(source, reason), inspect(reason))
@@ -620,7 +621,11 @@ defmodule Macaw.Auth.Native.Source.Ldap.OfflineTest do
         not_in_group: "the user is not in the required group",
         no_role: "no role_mapping matched the user's groups and there is no default_role",
         invalid_username:
-          "the directory's username attribute is not a valid username (1–64 of a-z 0-9 . _ @ + -)"
+          "the directory's username attribute is not a valid username (1–64 of a-z 0-9 . _ @ + -)",
+        referral:
+          "the directory answered a referral to another server, which is never followed (it " <>
+            "would send the credentials to a server this source doesn't name): a base_dn or DN " <>
+            "in another partition, as Active Directory refers one; check the source's DNs"
       }
 
       for {reason, text} <- explanations, do: assert(Ldap.explain(reason) == text)

@@ -97,6 +97,7 @@ defmodule Macaw.Auth.Native.Source.Ldap do
           | :not_in_group
           | :no_role
           | :invalid_username
+          | :referral
 
   @impl true
   def parse(config, context), do: Config.parse(config, context)
@@ -121,7 +122,7 @@ defmodule Macaw.Auth.Native.Source.Ldap do
 
   defp signed_in(conn, source, username, password) do
     with {:ok, dn} <- find_dn(conn, source, username),
-         :ok <- bind(conn, dn, password),
+         :ok <- bind(conn, source, dn, password),
          {:ok, entry} <- read_entry(conn, source, dn),
          {:ok, name} <- username(source, entry, username),
          {:ok, groups} <- groups(conn, source, dn, entry, name),
@@ -150,7 +151,8 @@ defmodule Macaw.Auth.Native.Source.Ldap do
              :plaintext_refused,
              :connect_failed,
              :tls_failed,
-             :search_failed
+             :search_failed,
+             :referral
            ],
       do: false
 
@@ -177,6 +179,12 @@ defmodule Macaw.Auth.Native.Source.Ldap do
 
   def explain(:search_failed),
     do: "the search failed: the service bind was refused, or the directory refused the search"
+
+  def explain(:referral),
+    do:
+      "the directory answered a referral to another server, which is never followed (it " <>
+        "would send the credentials to a server this source doesn't name): a base_dn or DN " <>
+        "in another partition, as Active Directory refers one; check the source's DNs"
 
   def explain(:user_not_found), do: "no entry matched the username"
   def explain(:ambiguous_user), do: "more than one entry matched the username"
@@ -227,6 +235,10 @@ defmodule Macaw.Auth.Native.Source.Ldap do
     case :eldap.start_tls(conn, tls_options(source), source.timeout_ms) do
       :ok ->
         {:ok, conn}
+
+      {:ok, {:referral, _urls}} ->
+        :eldap.close(conn)
+        {:error, warn(source, :referral)}
 
       {:error, _} ->
         :eldap.close(conn)
@@ -296,13 +308,16 @@ defmodule Macaw.Auth.Native.Source.Ldap do
   defp service_bind(conn, bind_dn, source, reason) do
     case :eldap.simple_bind(conn, bytes(bind_dn), bytes(source.bind_password)) do
       :ok -> :ok
+      {:ok, {:referral, _urls}} -> {:error, warn(source, :referral)}
       {:error, _} -> {:error, warn(source, reason)}
     end
   end
 
-  defp bind(conn, dn, password) do
+  # A referral is no verdict on the password: the directory sent the bind elsewhere.
+  defp bind(conn, source, dn, password) do
     case :eldap.simple_bind(conn, bytes(dn), bytes(password)) do
       :ok -> :ok
+      {:ok, {:referral, _urls}} -> {:error, warn(source, :referral)}
       {:error, _} -> {:error, :invalid_credentials}
     end
   end
@@ -537,7 +552,7 @@ defmodule Macaw.Auth.Native.Source.Ldap do
       {"find the user's DN", :dn, fn _ -> find_dn(conn, source, username) end,
        &"#{finding(source, username)}: DN #{&1}"},
       {"bind as the user", :bound,
-       fn s -> with(:ok <- bind(conn, s.dn, password), do: {:ok, true}) end,
+       fn s -> with(:ok <- bind(conn, source, s.dn, password), do: {:ok, true}) end,
        fn _ -> "the password was accepted" end},
       {"read attributes", :entry, fn s -> read_entry(conn, source, s.dn) end,
        &describe_entry(source, &1)},
@@ -637,6 +652,9 @@ defmodule Macaw.Auth.Native.Source.Ldap do
 
       {:ok, {:eldap_search_result, entries, _referrals}} ->
         {:ok, Enum.map(entries, &entry/1)}
+
+      {:ok, {:referral, _urls}} ->
+        {:error, warn(source, :referral)}
 
       {:error, :noSuchObject} ->
         if missing == :refuse,

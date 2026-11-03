@@ -117,6 +117,16 @@ a search source with bind_password "hunter2-secret" inspects without "hunter2"
 with no cacertfile the system's store is read once, at parse, and tls_options carries it; a loader finding none refuses LDAPS and StartTLS sources naming sources[nas].cacertfile, and so the backend's configuration; plain or unverified sources read none; a cacertfile's one certificate is its DER; an empty file, a key and a block that isn't base64 hold no PEM certificate; an unparsed struct verifies against none
 ```
 
+**A referral is never followed** (#65): it would send the bind, and its credentials, to a server the source doesn't name. A directory answering `referral` at any step (StartTLS, the service bind, the user's bind, the search for the user, the read of their entry, the group search), as Active Directory answers for a base in another partition, is **`:referral`**, logged naming the source, and the source doesn't know the user (§6): the chain goes on, so a local user still signs in. Any other result code at any step is one of the step's reasons, never a crash.
+
+```test:ldap-referral
+a referral at each of the six steps is :referral, logged as a referral naming the source and without the password; the diagnosis's last step explains it; with [the referring directory, local], a local user signs in after each
+```
+
+```test:ldap-result-codes
+property: any LDAP result code at any of the six steps answers {:ok, attrs} or {:error, reason} with an explanation, never a raise
+```
+
 A directory that can't be reached, whose TLS fails, or that refuses a search is **logged as a warning naming the source**, `"LDAP source nas: <explanation> (<host>:<port>)"`. Passwords are never logged.
 
 ```test:ldap-tls
@@ -298,7 +308,7 @@ valid_template? is true for (uid={username}) and an and/or over uid and mail; fa
 ## 6. Whether it knows the user {#auth-ldap-knows}
 
 `Macaw.Auth.Native.Source.Ldap.knows?/2` decides whether a refusal is final in the chain ([06 §2](06-native-sources.md#auth-chain)):
-- **it doesn't know the user** after `:empty_password`, `:user_not_found`, `:plaintext_refused`, `:connect_failed`, `:tls_failed` or `:search_failed`: a directory that wasn't reached or found no such entry passes the attempt on, **so an unreachable directory never locks a local user out;**
+- **it doesn't know the user** after `:empty_password`, `:user_not_found`, `:plaintext_refused`, `:connect_failed`, `:tls_failed`, `:search_failed` or `:referral`: a directory that wasn't reached, found no such entry, or sent the request elsewhere passes the attempt on, **so an unreachable directory never locks a local user out;**
 - **a direct-bind source's `:invalid_credentials` passes on too:** it can't tell a wrong password from a missing entry, both fail the bind, so "knows" comes from the refusal reason, as in exio;
 - **in search mode the entry was found, so a failed bind is final;** and every other reason (`:ambiguous_user`, `:group_search_failed`, `:group_base_missing`, `:not_in_group`, `:no_role`, `:invalid_username`) is final.
 
@@ -319,6 +329,7 @@ valid_template? is true for (uid={username}) and an and/or over uid and mail; fa
 | `:not_in_group` | the user is not in the required group |
 | `:no_role` | no role_mapping matched the user's groups and there is no default_role |
 | `:invalid_username` | the directory's username attribute is not a valid username (1–64 of a-z 0-9 . _ @ + -) |
+| `:referral` | the directory answered a referral to another server, which is never followed (it would send the credentials to a server this source doesn't name): a base_dn or DN in another partition, as Active Directory refers one; check the source's DNs |
 
 ```test:ldap-chain-unreachable
 with [directory on port 1, local], the local root signs in and a directory-only user is :invalid_credentials
