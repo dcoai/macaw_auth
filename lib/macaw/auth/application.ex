@@ -22,8 +22,11 @@ defmodule Macaw.Auth.Application do
       {Registry, keys: :duplicate, name: Macaw.Auth.Registry},
       # The sweep of the native backend's sign-in failure counts (rows in its
       # repo), started whichever backend is configured, so it runs the
-      # moment one is; with none, it sweeps nothing.
-      Macaw.Auth.Native.Throttle
+      # moment one is; with none, it sweeps nothing. Its options are the host's,
+      # `config :macaw_auth, Macaw.Auth.Native.Throttle, sweep: false` in a test env
+      # whose repo is sandboxed (#20).
+      {Macaw.Auth.Native.Throttle,
+       Application.get_env(:macaw_auth, Macaw.Auth.Native.Throttle, [])}
     ]
 
     Supervisor.start_link(children, strategy: :one_for_one, name: Macaw.Auth.Supervisor)

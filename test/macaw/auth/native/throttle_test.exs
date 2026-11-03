@@ -363,6 +363,24 @@ defmodule Macaw.Auth.Native.ThrottleTest do
       assert Throttle.rows() == [{{:user, vic}, 1, ms(0)}]
     end
 
+    @tag verifies: "throttle-sweep-config"
+    test "sweep: false schedules no sweep, and bad options refuse to start (#20)" do
+      :ok = Supervisor.terminate_child(Macaw.Auth.Supervisor, Throttle)
+      on_exit(fn -> {:ok, _} = Supervisor.restart_child(Macaw.Auth.Supervisor, Throttle) end)
+
+      {:ok, idle} = Throttle.start_link(sweep: false)
+      assert :sys.get_state(idle).sweep == false
+      Process.sleep(30)
+      assert {:messages, []} = Process.info(idle, :messages)
+      :ok = GenServer.stop(idle)
+
+      Process.flag(:trap_exit, true)
+
+      assert {:error,
+              {:invalid_options, [{[:sweep], {:type, :boolean}}, {[:typo], :unknown_key}]}} =
+               Throttle.start_link(sweep: "no", typo: 1)
+    end
+
     @tag verifies: "throttle-sweep-owner"
     test "the table's owner sweeps on its own" do
       old = Throttle.now() - 2 * 24 * 60 * 60 * 1000

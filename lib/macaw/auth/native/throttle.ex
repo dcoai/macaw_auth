@@ -73,9 +73,17 @@ defmodule Macaw.Auth.Native.Throttle do
   @type key :: {:user, user()} | {:ip, String.t()}
 
   @doc """
-  Starts the sweep's owner. Options: `:sweep_every_ms` (default ten
-  minutes) and `:clock` (a zero-arity function giving `now` in ms, default
-  the system clock).
+  Starts the sweep's owner. Options: `:sweep` (default `true`; `false`
+  schedules no sweep, the process still starting, and `sweep/1` still sweeps
+  when called), `:sweep_every_ms` (default ten minutes) and `:clock` (a
+  zero-arity function giving `now` in ms, default the system clock). Any
+  other key, or a value of the wrong shape, stops it with
+  `{:invalid_options, faults}`, which its supervisor reports at boot.
+
+  The application starts it with `config :macaw_auth, Macaw.Auth.Native.Throttle`
+  (default `[]`). **In a host's test env whose repo is sandboxed, set
+  `sweep: false`:** a sweep no test owns finds no connection and crashes the
+  process once the VM has lived past the interval (#20).
   """
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -287,12 +295,43 @@ defmodule Macaw.Auth.Native.Throttle do
 
   @impl true
   def init(opts) do
-    state = %{every: Keyword.get(opts, :sweep_every_ms, @sweep_every_ms), clock: clock(opts)}
-    schedule(state)
-    {:ok, state}
+    case options(opts) do
+      {:ok, opts} ->
+        state = %{every: opts[:sweep_every_ms], sweep: opts[:sweep], clock: clock(opts)}
+        schedule(state)
+        {:ok, state}
+
+      {:error, faults} ->
+        {:stop, {:invalid_options, faults}}
+    end
   end
 
-  defp clock(opts), do: Keyword.get(opts, :clock, &now/0)
+  # `sweep:` (default `true`): `false` schedules none, for a host whose test repo is
+  # sandboxed, where no process of the library may own a connection (#20); `sweep/1`
+  # still sweeps when called. `sweep_every_ms:` a positive integer. `clock:` a
+  # zero-arity function, for tests. Any other key, or a value of the wrong shape, is
+  # a fault the supervisor reports, never a crash at the first sweep.
+  defp options(opts) do
+    defaults = [sweep: true, sweep_every_ms: @sweep_every_ms, clock: &now/0]
+
+    if Keyword.keyword?(opts) do
+      opts = Keyword.merge(defaults, opts)
+      faults = for {key, value} <- opts, fault = option_fault(key, value), do: {[key], fault}
+      if faults == [], do: {:ok, opts}, else: {:error, faults}
+    else
+      {:error, [{[], {:type, :keyword}}]}
+    end
+  end
+
+  defp option_fault(:sweep, value) when is_boolean(value), do: nil
+  defp option_fault(:sweep, _value), do: {:type, :boolean}
+  defp option_fault(:sweep_every_ms, n) when is_integer(n) and n > 0, do: nil
+  defp option_fault(:sweep_every_ms, _n), do: {:type, :pos_integer}
+  defp option_fault(:clock, f) when is_function(f, 0), do: nil
+  defp option_fault(:clock, _f), do: {:type, :function}
+  defp option_fault(_key, _value), do: :unknown_key
+
+  defp clock(opts), do: Keyword.fetch!(opts, :clock)
 
   # The application starts this process whichever backend is configured;
   # with no native configuration there is no table to sweep. A native
@@ -309,5 +348,6 @@ defmodule Macaw.Auth.Native.Throttle do
     {:noreply, state}
   end
 
+  defp schedule(%{sweep: false}), do: :ok
   defp schedule(%{every: every}), do: Process.send_after(self(), :sweep, every)
 end

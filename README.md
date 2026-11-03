@@ -56,6 +56,9 @@ config :macaw_auth,
   remember_cookie: "_my_app_remember",    # optional; default "_macaw_auth_remember"
   authorizer: MyApp.Authorizer            # a Macaw.Auth.Authorizer; without one, authorize refuses everything
 
+# In a host's test env (config/test.exs), whose repo is sandboxed: no background sweep.
+config :macaw_auth, Macaw.Auth.Native.Throttle, sweep: false
+
 import Macaw.Auth.Plug
 plug :fetch_session
 plug :fetch_flash
