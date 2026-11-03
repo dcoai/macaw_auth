@@ -476,9 +476,18 @@ defmodule Macaw.Auth.Native.Source.Ldap.OfflineTest do
       assert {:ok, %Ldap{id_attr: "objectGUID", username_attr: "sAMAccountName"}} =
                parse(%{id_attr: "objectGUID", username_attr: "sAMAccountName"})
 
-      for key <- [:id_attr, :username_attr, :email_attr, :display_name_attr], bad <- ["", 1] do
+      for key <- [:username_attr, :email_attr, :display_name_attr], bad <- ["", 1, :dn] do
         assert error(%{key => bad}) == "sources[nas].#{key}: must be an attribute name"
       end
+
+      # The id may be the DN, said so (#66).
+      assert {:ok, %Ldap{id_attr: :dn}} = parse(%{id_attr: :dn})
+
+      for bad <- ["", 1, :guid],
+          do:
+            assert(
+              error(%{id_attr: bad}) == "sources[nas].id_attr: must be an attribute name or :dn"
+            )
     end
 
     @tag verifies: "auth-ldap-groups-config"

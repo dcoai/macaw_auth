@@ -123,6 +123,73 @@ defmodule Macaw.Auth.Native.ExternalIdTest do
     end
   end
 
+  @tag verifies: "ldap-external-id-read"
+  test "the id is read as the search's account, an entry without one value of it is refused, the DN only by id_attr: :dn (#66)" do
+    svc = "cn=svc,#{@base}"
+
+    port =
+      FakeLdap.start(%{
+        binds: %{dn("ivy") => "ivy-pw", dn("two") => "two-pw", svc => "svc-pw"},
+        entries: %{
+          dn("ivy") => %{"uid" => ["ivy"], "entryUUID" => ["i-1"]},
+          dn("two") => %{"uid" => ["two"], "entryUUID" => ["t-1", "t-2"]}
+        },
+        # The id is operational: only the service account may read it.
+        readers: %{"entryUUID" => [svc]}
+      })
+
+    search = %{
+      user_dn_template: nil,
+      search: %{
+        base_dn: "cn=users,#{@base}",
+        filter: "(uid={username})",
+        bind_dn: svc,
+        bind_password: "svc-pw"
+      }
+    }
+
+    # Search mode reads it as the account, so the user's rights don't decide it.
+    assert {:ok, %{external_id: "i-1"}} =
+             Ldap.authenticate(ldap(port, search), "ivy", "ivy-pw", [])
+
+    steps = Ldap.diagnose(ldap(port, search), "ivy", "ivy-pw")
+
+    assert {"external id", :ok, "692d31 (as stored: hex of its bytes), read as " <> ^svc} =
+             List.last(steps)
+
+    # A direct bind reads it as the user, who may not: refused, named, logged, final.
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, :no_external_id} = Ldap.authenticate(ldap(port), "ivy", "ivy-pw", [])
+      end)
+
+    assert log =~ "LDAP source nas: the entry has no single value of the id attribute"
+    assert Ldap.knows?(ldap(port), :no_external_id)
+
+    assert {"external id", :error, words} = List.last(Ldap.diagnose(ldap(port), "ivy", "ivy-pw"))
+    assert words == Ldap.explain(:no_external_id)
+
+    # Two values: which is the entry's is unknowable, so refused too.
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert {:error, :no_external_id} =
+               Ldap.authenticate(ldap(port, search), "two", "two-pw", [])
+    end)
+
+    # The DN, only when the source says so; no id attribute is then asked for.
+    assert {:ok, %{external_id: "uid=ivy,cn=users," <> _}} =
+             Ldap.authenticate(ldap(port, %{id_attr: :dn}), "ivy", "ivy-pw", [])
+
+    # Through the chain, a refusal makes no row.
+    configure!(sources: [source(port)])
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert {:error, :invalid_credentials} =
+               Native.authenticate(%{username: "ivy", password: "ivy-pw"})
+    end)
+
+    refute Repo.get_by(UserRecord, username: "ivy")
+  end
+
   @tag verifies: "provision-absent-attributes"
   test "an attribute the directory no longer returns keeps the stored value; one it returns replaces it (#14)" do
     full = %{
@@ -159,13 +226,17 @@ defmodule Macaw.Auth.Native.ExternalIdTest do
   test "ldap.check's diagnosis prints a binary id in its stored spelling, never raw bytes (#14)" do
     port = FakeLdap.start(directory())
     steps = Ldap.diagnose(ldap(port, %{id_attr: "objectGUID"}), "gus", "gus-pw")
-    assert {_, :ok, said} = Enum.find(steps, fn {step, _, _} -> step == "read attributes" end)
+    assert {_, :ok, read} = Enum.find(steps, fn {step, _, _} -> step == "read attributes" end)
+    assert read =~ "id (objectGUID): 1234567800ff10019abcdef00708090a;"
+    assert {_, :ok, said} = Enum.find(steps, fn {step, _, _} -> step == "external id" end)
 
-    assert said =~
-             "id (objectGUID): 1234567800ff10019abcdef00708090a (as stored: hex of its bytes)"
+    assert said ==
+             "1234567800ff10019abcdef00708090a (as stored: hex of its bytes), read as the user"
 
-    refute said =~ @guid
-    assert String.printable?(said)
+    for text <- [read, said] do
+      refute text =~ @guid
+      assert String.printable?(text)
+    end
   end
 
   @tag verifies: "external-id-spelling"
@@ -194,12 +265,12 @@ defmodule Macaw.Auth.Native.ExternalIdTest do
     assert Repo.get_by!(UserRecord, username: "hex").external_id == "00ff"
     assert Repo.get_by!(UserRecord, external_id: @guid).username == "gus"
 
-    # The source hands over the binary itself; the DN without the attribute.
+    # The source hands over the binary itself; the DN only when the source says so.
     assert {:ok, %{external_id: @guid}} =
              Ldap.authenticate(ldap(port, %{id_attr: "objectGUID"}), "gus", "gus-pw", [])
 
     assert {:ok, %{external_id: "uid=gus,cn=users," <> _}} =
-             Ldap.authenticate(ldap(port), "gus", "gus-pw", [])
+             Ldap.authenticate(ldap(port, %{id_attr: :dn}), "gus", "gus-pw", [])
 
     # A later sign-in whose directory id differs from the row's is refused, the row left
     # as it is (#25): the username may now name another person. Telemetry says so.

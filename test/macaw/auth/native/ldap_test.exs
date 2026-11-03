@@ -284,7 +284,8 @@ defmodule Macaw.Auth.Native.Source.LdapTest do
              "username",
              "groups",
              "required group",
-             "roles"
+             "roles",
+             "external id"
            ]
 
     assert Enum.all?(steps, &(elem(&1, 1) == :ok))
@@ -293,7 +294,8 @@ defmodule Macaw.Auth.Native.Source.LdapTest do
             "StartTLS, certificate and hostname verified, against " <> @ca <> " (1 certificate)"} =
              Enum.at(steps, 1)
 
-    assert {"roles", :ok, "admin"} = List.last(steps)
+    assert {"roles", :ok, "admin"} = Enum.at(steps, 8)
+    assert {"external id", :ok, "" <> _} = List.last(steps)
     refute inspect(steps) =~ "alice-password"
 
     assert [_, _, _, {"bind as the user", :error, "the directory refused" <> _}] =
@@ -403,9 +405,12 @@ defmodule Macaw.Auth.Native.Source.LdapTest do
                "cn=macaw-admin,cn=groups,#{@base}"
              ]
 
-      # Without the id attribute on the entry, the external id is the DN.
-      assert {:ok, %{external_id: "uid=alice,cn=users," <> _}} =
+      # Without the id attribute on the entry, refused (#66); the DN only when named.
+      assert {:error, :no_external_id} =
                auth(nas(%{id_attr: "employeeNumber"}), "alice", "alice-password")
+
+      assert {:ok, %{external_id: "uid=alice,cn=users," <> _}} =
+               auth(nas(%{id_attr: :dn}), "alice", "alice-password")
 
       # A non-ASCII password goes as its UTF-8 bytes: refused as any wrong one.
       assert {:error, :invalid_credentials} = auth(nas(), "alice", "pässwörd-✓")
@@ -522,9 +527,11 @@ defmodule Macaw.Auth.Native.Source.LdapTest do
       )
 
       assert {0, lines} = check_task(["nas", "alice"], "alice-password")
-      assert length(lines) == 9
+      assert length(lines) == 10
       assert "ok     connect: " <> _ = hd(lines)
-      assert "ok     roles: admin" == List.last(lines)
+      assert "ok     roles: admin" == Enum.at(lines, 8)
+      assert "ok     external id: " <> said = List.last(lines)
+      assert said =~ "(as stored: hex of its bytes), read as the user"
       refute Enum.join(lines) =~ "alice-password"
 
       assert {1, lines} = check_task(["nas", "alice"], "nope")

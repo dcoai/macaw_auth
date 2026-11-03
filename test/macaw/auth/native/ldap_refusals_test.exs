@@ -43,7 +43,7 @@ defmodule Macaw.Auth.Native.Source.Ldap.RefusalsTest do
     port =
       FakeLdap.start(%{
         binds: %{@alice => "alice-pw"},
-        entries: %{@alice => %{"uid" => ["alice"]}},
+        entries: %{@alice => %{"uid" => ["alice"], "entryUUID" => ["a-1"]}},
         groups: [
           %{dn: "cn=macaw-admin,cn=groups,#{@base}", cn: "macaw-admin", members: ["alice"]}
         ],
@@ -79,7 +79,7 @@ defmodule Macaw.Auth.Native.Source.Ldap.RefusalsTest do
     port =
       FakeLdap.start(%{
         binds: %{@alice => "alice-pw"},
-        entries: %{@alice => %{"uid" => ["alice"], "memberOf" => [rogue]}}
+        entries: %{@alice => %{"uid" => ["alice"], "entryUUID" => ["a-1"], "memberOf" => [rogue]}}
       })
 
     # Without a base the CN is trusted wherever it is, as the spec says.
@@ -92,7 +92,13 @@ defmodule Macaw.Auth.Native.Source.Ldap.RefusalsTest do
     port =
       FakeLdap.start(%{
         binds: %{@alice => "alice-pw"},
-        entries: %{@alice => %{"uid" => ["alice"], "memberOf" => [String.upcase(real)]}}
+        entries: %{
+          @alice => %{
+            "uid" => ["alice"],
+            "entryUUID" => ["a-1"],
+            "memberOf" => [String.upcase(real)]
+          }
+        }
       })
 
     scoped = source(port, %{from: :member_of, base_dn: "cn=groups, #{@base}"})

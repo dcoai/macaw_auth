@@ -21,7 +21,11 @@ defmodule Macaw.Auth.Test.FakeLdap do
     %{base => code}, start_tls: code}`): a bind of that DN, a search from that
     base, a StartTLS request. `:referral` carries a referral URL, as a directory
     that sends the request to another server does. A StartTLS request with no
-    code configured is `:unavailable` (the fake speaks no TLS).
+    code configured is `:unavailable` (the fake speaks no TLS);
+  - `readers`: attribute => the DNs whose bind may read it on an entry
+    (`%{"entryUUID" => ["cn=svc,…"]}`); any other bind's read of an entry
+    leaves it out, as an ACL on an operational attribute does. Unlisted
+    attributes are readable by any bind.
 
   It tells the process that started it each bind, `{:fake_ldap, :bind, dn,
   password}`, and each group search, `{:fake_ldap, :group_search, bound_dn}`.
@@ -36,7 +40,15 @@ defmodule Macaw.Auth.Test.FakeLdap do
 
     directory =
       Map.merge(
-        %{binds: %{}, entries: %{}, groups: [], group_readers: :anyone, bases: :any, fail: %{}},
+        %{
+          binds: %{},
+          entries: %{},
+          groups: [],
+          group_readers: :anyone,
+          bases: :any,
+          fail: %{},
+          readers: %{}
+        },
         directory
       )
 
@@ -144,7 +156,7 @@ defmodule Macaw.Auth.Test.FakeLdap do
       case {scope, filter} do
         {:baseObject, _} ->
           case Map.fetch(dir.entries, base) do
-            {:ok, attrs} -> [{base, attrs}]
+            {:ok, attrs} -> [{base, readable(dir, bound, attrs)}]
             :error -> []
           end
 
@@ -165,6 +177,15 @@ defmodule Macaw.Auth.Test.FakeLdap do
       end
 
     entries ++ [{:searchResDone, result(:success)}]
+  end
+
+  defp readable(dir, bound, attrs) do
+    Map.reject(attrs, fn {name, _values} ->
+      case Map.fetch(dir.readers, name) do
+        {:ok, readers} -> bound not in readers
+        :error -> false
+      end
+    end)
   end
 
   defp holding(dir, attr, value) do

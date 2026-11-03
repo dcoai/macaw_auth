@@ -4,7 +4,7 @@ defmodule Mix.Tasks.MacawAuth.Ldap.Check do
   @moduledoc """
   Runs an LDAP source's sign-in flow for a user without signing them in,
   and prints how each step went (connect, TLS, finding the DN, bind,
-  attributes, groups, required group, roles), stopping at the first that
+  attributes, groups, required group, roles, external id), stopping at the first that
   failed:
 
       MACAW_AUTH_CHECK_PASSWORD='…' mix macaw_auth.ldap.check nas alice

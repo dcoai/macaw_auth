@@ -98,6 +98,7 @@ defmodule Macaw.Auth.Native.Source.Ldap do
           | :no_role
           | :invalid_username
           | :referral
+          | :no_external_id
 
   @impl true
   def parse(config, context), do: Config.parse(config, context)
@@ -127,13 +128,14 @@ defmodule Macaw.Auth.Native.Source.Ldap do
          {:ok, name} <- username(source, entry, username),
          {:ok, groups} <- groups(conn, source, dn, entry, name),
          :ok <- required_group(source, groups),
-         {:ok, roles} <- roles(source, groups) do
+         {:ok, roles} <- roles(source, groups),
+         {:ok, external_id} <- external_id(source, entry, dn) do
       {:ok,
        %{
          username: name,
          display_name: first(entry, source.display_name_attr),
          roles: roles,
-         external_id: external_id(source, entry, dn),
+         external_id: external_id,
          extra: %{
            "dn" => dn,
            "email" => first(entry, source.email_attr),
@@ -185,6 +187,11 @@ defmodule Macaw.Auth.Native.Source.Ldap do
       "the directory answered a referral to another server, which is never followed (it " <>
         "would send the credentials to a server this source doesn't name): a base_dn or DN " <>
         "in another partition, as Active Directory refers one; check the source's DNs"
+
+  def explain(:no_external_id),
+    do:
+      "the entry has no single value of the id attribute (id_attr): none, as an ACL hiding " <>
+        "it gives, or several; set id_attr: :dn to identify entries by their DN"
 
   def explain(:user_not_found), do: "no entry matched the username"
   def explain(:ambiguous_user), do: "more than one entry matched the username"
@@ -327,14 +334,22 @@ defmodule Macaw.Auth.Native.Source.Ldap do
   # ── Attributes and groups ──────────────────────────────────────────────
 
   defp read_entry(conn, source, dn) do
-    attrs = [
-      source.id_attr,
-      source.username_attr,
-      source.email_attr,
-      source.display_name_attr,
-      "memberOf"
-    ]
+    attrs =
+      Enum.reject(
+        [
+          source.id_attr,
+          source.username_attr,
+          source.email_attr,
+          source.display_name_attr,
+          "memberOf"
+        ],
+        &(&1 == :dn)
+      )
 
+    with {:ok, entry} <- base_read(conn, source, dn, attrs), do: with_id(conn, source, dn, entry)
+  end
+
+  defp base_read(conn, source, dn, attrs) do
     present = :eldap.present(~c"objectClass")
 
     case search(conn, source, dn, present, attrs, :search_failed, :eldap.baseObject()) do
@@ -343,6 +358,24 @@ defmodule Macaw.Auth.Native.Source.Ldap do
       error -> error
     end
   end
+
+  # The id as the search's service account reads it, when the source searches as one
+  # (#66): an id attribute is often operational, and hidden from the user's own bind, and
+  # what the user's rights let them read must not decide who they are. A direct bind, or
+  # an anonymous search, reads it with the entry, as the user.
+  defp with_id(_conn, %{id_attr: :dn}, _dn, entry), do: {:ok, entry}
+
+  defp with_id(conn, %{search: %{bind_dn: bind_dn}} = source, dn, entry)
+       when is_binary(bind_dn) do
+    attr = String.downcase(source.id_attr)
+
+    with :ok <- service_bind(conn, bind_dn, source, :search_failed),
+         {:ok, attrs} <- base_read(conn, source, dn, [source.id_attr]) do
+      {:ok, Map.put(entry, attr, Map.get(attrs, attr, []))}
+    end
+  end
+
+  defp with_id(_conn, _source, _dn, entry), do: {:ok, entry}
 
   # The username the row takes: the `username_attr` value equal to the typed name (as
   # normalized) when one is, else the attribute's only value; several values none of
@@ -469,14 +502,30 @@ defmodule Macaw.Auth.Native.Source.Ldap do
 
   # The directory's binary as it gave it, printable or not: the column
   # spells it (Macaw.Auth.Native.ExternalId), never the source.
-  defp external_id(source, entry, dn) do
-    case Map.get(entry, String.downcase(source.id_attr)) do
-      [value | _] -> value
-      _ -> dn
+  # The entry's one `id_attr` value, as the directory gave it, or the DN when the source
+  # says so (`id_attr: :dn`). With an attribute named, an entry with none, or several, is
+  # refused (#66): a silent DN in its place left a recycled username undetected (a new
+  # `jsmith` has the old one's DN), and an ACL changed later refused every row.
+  defp external_id(%{id_attr: :dn}, _entry, dn), do: {:ok, dn}
+
+  defp external_id(source, entry, _dn) do
+    case Map.get(entry, String.downcase(source.id_attr), []) do
+      [value] -> {:ok, value}
+      _none_or_several -> {:error, warn(source, :no_external_id)}
     end
   end
 
   defp first(entry, attr), do: entry |> Map.get(String.downcase(attr), []) |> List.first()
+
+  defp id_values(%{id_attr: :dn}, _entry), do: "the DN"
+
+  defp id_values(source, entry) do
+    case Map.get(entry, String.downcase(source.id_attr), []) do
+      [] -> "absent"
+      [id] -> Macaw.Auth.Native.ExternalId.encode(id)
+      several -> "#{length(several)} values"
+    end
+  end
 
   defp cn(dn) do
     case Regex.run(~r/^cn=((?:[^,\\]|\\.)*)/i, dn) do
@@ -492,7 +541,7 @@ defmodule Macaw.Auth.Native.Source.Ldap do
   each step went: `[{step, :ok | :error, detail}]`, ending at the first
   failure. The steps: connect, TLS, find the user's DN (the search), bind,
   read attributes, username, the bind for the groups (a direct bind with a
-  groups account only), groups, required group, roles. The passwords, the
+  groups account only), groups, required group, roles, external id. The passwords, the
   user's and the service account's, appear nowhere in the result.
   """
   @spec diagnose(t(), String.t(), String.t() | nil) :: [{String.t(), :ok | :error, String.t()}]
@@ -564,7 +613,9 @@ defmodule Macaw.Auth.Native.Source.Ldap do
        fn s ->
          with :ok <- required_group(source, s.groups), do: {:ok, source.required_group}
        end, &if(&1, do: "member of #{&1}", else: "none required")},
-      {"roles", :roles, fn s -> roles(source, s.groups) end, &Enum.join(&1, ", ")}
+      {"roles", :roles, fn s -> roles(source, s.groups) end, &Enum.join(&1, ", ")},
+      {"external id", :external_id, fn s -> external_id(source, s.entry, s.dn) end,
+       &id_spelling(source, &1)}
     ]
 
     (user_steps ++ group_steps(conn, source) ++ access_steps)
@@ -612,13 +663,18 @@ defmodule Macaw.Auth.Native.Source.Ldap do
 
   # The id as the column stores it, lower-case hex of its bytes, so a binary objectGUID
   # never puts raw bytes on the operator's terminal (#14).
-  defp id_spelling(nil), do: "absent, the DN is used"
+  defp id_spelling(%{id_attr: :dn}, dn), do: "the DN, #{dn} (id_attr: :dn)"
 
-  defp id_spelling(id),
-    do: "#{Macaw.Auth.Native.ExternalId.encode(id)} (as stored: hex of its bytes)"
+  defp id_spelling(source, id),
+    do:
+      "#{Macaw.Auth.Native.ExternalId.encode(id)} (as stored: hex of its bytes), " <>
+        "read #{id_reader(source)}"
+
+  defp id_reader(%{search: %{bind_dn: bind_dn}}) when is_binary(bind_dn), do: "as #{bind_dn}"
+  defp id_reader(_source), do: "as the user"
 
   defp describe_entry(source, entry) do
-    "id (#{source.id_attr}): #{id_spelling(first(entry, source.id_attr))}; " <>
+    "id (#{source.id_attr}): #{id_values(source, entry)}; " <>
       "username: #{first(entry, source.username_attr)}; email: #{first(entry, source.email_attr)}; " <>
       "display name: #{first(entry, source.display_name_attr)}"
   end

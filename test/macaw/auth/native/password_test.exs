@@ -172,7 +172,7 @@ defmodule Macaw.Auth.Native.Source.PasswordTest do
       port =
         FakeLdap.start(%{
           binds: %{erin => "erin-pw", svc => "svc-pw"},
-          entries: %{erin => %{"uid" => ["erin"]}}
+          entries: %{erin => %{"uid" => ["erin"], "entryUUID" => ["e-1"]}}
         })
 
       ldap = %{

@@ -3,8 +3,8 @@ defmodule Macaw.Auth.Native.ExternalId do
   A directory user's external id at the Ecto edge: the `external_id`
   column of `macaw_auth_users` (`Macaw.Auth.Native.UserRecord`).
 
-  The id is the binary the directory gave (an LDAP source's first
-  `id_attr` value, or the entry's DN when it has none), whatever its
+  The id is the binary the directory gave (an LDAP source's one
+  `id_attr` value, or the entry's DN with `id_attr: :dn`), whatever its
   bytes: an `entryUUID` is text, an `objectGUID` sixteen raw bytes. That
   binary is the id; the column holds one spelling of it, **lower-case
   hex of every byte, for every value**, so:

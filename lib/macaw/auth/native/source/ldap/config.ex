@@ -16,7 +16,8 @@ defmodule Macaw.Auth.Native.Source.Ldap.Config do
     or `search: %{base_dn, filter, bind_dn, bind_password}` (filter default
     `(uid={username})`; an anonymous search only with
     `allow_anonymous_search: true`).
-  - **Attributes:** `id_attr` (`entryUUID`; the DN when absent),
+  - **Attributes:** `id_attr` (`entryUUID`, or `:dn` for the entry's DN; an entry
+    with no single value of it is refused, #66),
     `username_attr` (`uid`), `email_attr` (`mail`), `display_name_attr`
     (`cn`).
   - **Groups:** `groups: %{base_dn, member_attr, bind_dn, bind_password}`
@@ -265,8 +266,17 @@ defmodule Macaw.Auth.Native.Source.Ldap.Config do
       {:ok, %{}},
       fn {key, default}, {:ok, acc} ->
         case Map.get(s, key, default) do
-          v when is_binary(v) and v != "" -> {:cont, {:ok, Map.put(acc, key, v)}}
-          _ -> {:halt, Settings.fail(name, key, "must be an attribute name")}
+          v when is_binary(v) and v != "" ->
+            {:cont, {:ok, Map.put(acc, key, v)}}
+
+          :dn when key == :id_attr ->
+            {:cont, {:ok, Map.put(acc, key, :dn)}}
+
+          _ when key == :id_attr ->
+            {:halt, Settings.fail(name, key, "must be an attribute name or :dn")}
+
+          _ ->
+            {:halt, Settings.fail(name, key, "must be an attribute name")}
         end
       end
     )

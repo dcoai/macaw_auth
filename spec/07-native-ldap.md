@@ -58,7 +58,7 @@ neither template nor search, both, a template without {username}, a filter "(uid
 
 ### 1.3 Attributes {#auth-ldap-attributes}
 
-`id_attr` (`entryUUID`; the entry's DN is used when it is absent), `username_attr` (`uid`), `email_attr` (`mail`), `display_name_attr` (`cn`): each a non-empty string, or `"…<key>: must be an attribute name"`.
+`id_attr` (`entryUUID`, or `:dn` for the entry's DN), `username_attr` (`uid`), `email_attr` (`mail`), `display_name_attr` (`cn`): each a non-empty string, or `"…<key>: must be an attribute name"` (`"… or :dn"` for `id_attr`).
 
 ### 1.4 Groups {#auth-ldap-groups-config}
 
@@ -156,7 +156,16 @@ an entry whose uids are alice and Eve, in either order, signs in typed eve with 
 
 The connection is closed after, whatever the outcome. **Every value sent to `:eldap`** (DN, password, filter value) **goes as its UTF-8 bytes,** so a non-ASCII password binds as the directory stored it (the old charlist conversion broke them).
 
-An accepted user is `{:ok, attrs}` for the chain to provision ([06 §4](06-native-sources.md#auth-provision)): `username`, `display_name` (the first `display_name_attr` value), `roles`, `external_id`, and `extra`. **`external_id` is the first `id_attr` value as the directory gave it,** printable or not, and the DN when the entry has none: the source never spells it, the users row's column does, one way for every value ([06 §6](06-native-sources.md#auth-external-id)). `extra` holds:
+An accepted user is `{:ok, attrs}` for the chain to provision ([06 §4](06-native-sources.md#auth-provision)): `username`, `display_name` (the first `display_name_attr` value), `roles`, `external_id`, and `extra`. **`external_id` is the entry's one `id_attr` value as the directory gave it,** printable or not: the source never spells it, the users row's column does, one way for every value ([06 §6](06-native-sources.md#auth-external-id)). **The id is the last check (step 8, after the roles), and it is never a silent DN** (#66):
+- **in search mode with a service account, the id is read as that account** (a second base-object read of the entry, for `id_attr` alone, after the user's bind), so the user's own rights, which often hide an operational attribute such as `entryUUID` or `objectGUID`, never decide who they are. A direct bind, or an anonymous search, reads it with the entry, as the user;
+- **an entry with no value of it, or several, is refused,** `:no_external_id`, logged naming the source and the attribute, never the user, and final (§6). A DN in its place would leave a recycled username undetected (a new `jsmith` has the old one's DN, [06 §4](06-native-sources.md#auth-provision)), and an ACL changed later, either way, would refuse every row at once;
+- **`id_attr: :dn` chooses the DN** as the id, and no id attribute is read. A source that relied on the old fallback sets it (its rows already hold the DN).
+
+```test:ldap-external-id-read
+an entryUUID only the service account may read is read in search mode, and the diagnosis says "read as cn=svc,…"; read as the user in a direct bind it is :no_external_id, logged, final, the diagnosis's last step; two values are :no_external_id; id_attr: :dn gives the DN; through the chain no row is made
+```
+
+`extra` holds:
 - `"dn"`: the user's DN;
 - `"email"`: the first `email_attr` value;
 - `"groups"`: the DNs of the user's groups.
@@ -310,7 +319,7 @@ valid_template? is true for (uid={username}) and an and/or over uid and mail; fa
 `Macaw.Auth.Native.Source.Ldap.knows?/2` decides whether a refusal is final in the chain ([06 §2](06-native-sources.md#auth-chain)):
 - **it doesn't know the user** after `:empty_password`, `:user_not_found`, `:plaintext_refused`, `:connect_failed`, `:tls_failed`, `:search_failed` or `:referral`: a directory that wasn't reached, found no such entry, or sent the request elsewhere passes the attempt on, **so an unreachable directory never locks a local user out;**
 - **a direct-bind source's `:invalid_credentials` passes on too:** it can't tell a wrong password from a missing entry, both fail the bind, so "knows" comes from the refusal reason, as in exio;
-- **in search mode the entry was found, so a failed bind is final;** and every other reason (`:ambiguous_user`, `:group_search_failed`, `:group_base_missing`, `:not_in_group`, `:no_role`, `:invalid_username`) is final.
+- **in search mode the entry was found, so a failed bind is final;** and every other reason (`:ambiguous_user`, `:group_search_failed`, `:group_base_missing`, `:not_in_group`, `:no_role`, `:invalid_username`, `:no_external_id`) is final.
 
 `Macaw.Auth.Native.Source.Ldap.explain/1` gives each reason a sentence, for logs and diagnostics:
 
@@ -329,6 +338,7 @@ valid_template? is true for (uid={username}) and an and/or over uid and mail; fa
 | `:not_in_group` | the user is not in the required group |
 | `:no_role` | no role_mapping matched the user's groups and there is no default_role |
 | `:invalid_username` | the directory's username attribute is not a valid username (1–64 of a-z 0-9 . _ @ + -) |
+| `:no_external_id` | the entry has no single value of the id attribute (id_attr): none, as an ACL hiding it gives, or several; set id_attr: :dn to identify entries by their DN |
 | `:referral` | the directory answered a referral to another server, which is never followed (it would send the credentials to a server this source doesn't name): a base_dn or DN in another partition, as Active Directory refers one; check the source's DNs |
 
 ```test:ldap-chain-unreachable
@@ -345,7 +355,7 @@ through the chain, alice is provisioned with source "nas", no hash and ["admin"]
 
 ## 7. Diagnostics {#auth-ldap-check}
 
-`Macaw.Auth.Native.Source.Ldap.diagnose/3` (`source`, `username`, `password`) runs the sign-in flow without signing in and says how each step went: `[{step, :ok | :error, detail}]`, **ending at the first failure.** The steps, in order: `"connect"` (a TCP connect to host and port), `"TLS"` (the transport: `"LDAPS, certificate and hostname verified"`, `"StartTLS, …"`, `"certificate NOT verified (verify_peer: false)"`, or plain LDAP's warning that passwords go unencrypted), `"find the user's DN"` (direct bind's DN, or `"searched <base> for <filter> as <bind_dn>"` / `"anonymously"`, the filter shown with the username filter-escaped), `"bind as the user"`, `"read attributes"`, `"username"`, **`"bind for the groups"`** (only for a direct bind with a groups service account, §1.4: `"bound as <bind_dn>"`, or the explanation of `:group_search_failed`), `"groups"` (read as that account when there is one), `"required group"` and `"roles"`. A failed step's detail is its reason's explanation (§6). **An empty password** is the single step `{"password", :error, …}`. **The password is used for the bind and appears nowhere in the result,** nor does the service account's.
+`Macaw.Auth.Native.Source.Ldap.diagnose/3` (`source`, `username`, `password`) runs the sign-in flow without signing in and says how each step went: `[{step, :ok | :error, detail}]`, **ending at the first failure.** The steps, in order: `"connect"` (a TCP connect to host and port), `"TLS"` (the transport: `"LDAPS, certificate and hostname verified, against <what>"`, the file and its count of certificates or the system's store and its count, `"StartTLS, …"`, `"certificate NOT verified (verify_peer: false)"`, or plain LDAP's warning that passwords go unencrypted), `"find the user's DN"` (direct bind's DN, or `"searched <base> for <filter> as <bind_dn>"` / `"anonymously"`, the filter shown with the username filter-escaped), `"bind as the user"`, `"read attributes"`, `"username"`, **`"bind for the groups"`** (only for a direct bind with a groups service account, §1.4: `"bound as <bind_dn>"`, or the explanation of `:group_search_failed`), `"groups"` (read as that account when there is one), `"required group"`, `"roles"` and `"external id"` (the id in its stored spelling, and which bind read it: `"read as <bind_dn>"` or `"read as the user"`; `"the DN, <dn> (id_attr: :dn)"`). A failed step's detail is its reason's explanation (§6). **An empty password** is the single step `{"password", :error, …}`. **The password is used for the bind and appears nowhere in the result,** nor does the service account's.
 
 `mix macaw_auth.ldap.check SOURCE USERNAME` (`Mix.Tasks.MacawAuth.Ldap.Check`) prints it, a line a step (`ok     <step>: <detail>`, `FAILED <step>: <detail>`), and exits non-zero when a step failed:
 - **the password comes from `MACAW_AUTH_CHECK_PASSWORD`,** never the command line, where `ps` and shell history would show it; unset, the task stops: `"set MACAW_AUTH_CHECK_PASSWORD to the user's password (it is never read from argv)"`;
@@ -354,17 +364,17 @@ through the chain, alice is provisioned with source "nas", no hash and ["admin"]
 - other arguments: `"usage: mix macaw_auth.ldap.check SOURCE USERNAME"`.
 
 ```test:ldap-diagnose
-diagnose(nas, "alice", "alice-password") gives the nine steps all :ok, TLS "StartTLS, certificate and hostname verified", roles "admin", and nothing containing the password; a wrong password ends at "bind as the user"; carol ends at "required group"; search mode's DN step reads "searched … (uid=alice) as cn=svc,…"; without the CA it ends at TLS; on port 1 at connect
+diagnose(nas, "alice", "alice-password") gives the ten steps all :ok, TLS "StartTLS, certificate and hostname verified, against <the CA file> (1 certificate)", roles "admin", the external id last, and nothing containing the password; a wrong password ends at "bind as the user"; carol ends at "required group"; search mode's DN step reads "searched … (uid=alice) as cn=svc,…"; without the CA it ends at TLS; on port 1 at connect
 ```
 
 ```test:ldap-group-account-diagnose
-diagnose of a direct-bind source with groups bind_dn cn=svc gives ten steps all :ok, "bind for the groups" "bound as cn=svc,…" between "username" and "groups", roles "admin", and neither password in the result; a wrong service password ends at "bind for the groups"; without the account there is no such step
+diagnose of a direct-bind source with groups bind_dn cn=svc gives eleven steps all :ok, "bind for the groups" "bound as cn=svc,…" between "username" and "groups", roles "admin", and neither password in the result; a wrong service password ends at "bind for the groups"; without the account there is no such step
 ```
 
-**An id is printed as stored** (#14): the `read attributes` step names the `id_attr` value in its column's spelling, lower-case hex of its bytes (`Macaw.Auth.Native.ExternalId`), so a binary `objectGUID` never puts raw bytes on the terminal.
+**An id is printed as stored** (#14): the `read attributes` and `external id` steps name the `id_attr` value in its column's spelling, lower-case hex of its bytes (`Macaw.Auth.Native.ExternalId`), so a binary `objectGUID` never puts raw bytes on the terminal.
 
 ```test:ldap-check-id-spelling
-the diagnosis of a user whose objectGUID is sixteen raw bytes says id (objectGUID): <hex> (as stored: hex of its bytes), printable, never the raw bytes
+the diagnosis of a user whose objectGUID is sixteen raw bytes reads id (objectGUID): <hex>, and its external id step says <hex> (as stored: hex of its bytes), read as the user; both printable, never the raw bytes
 ```
 
 ```test:ldap-check-task

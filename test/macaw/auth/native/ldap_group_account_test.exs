@@ -21,7 +21,7 @@ defmodule Macaw.Auth.Native.Source.Ldap.GroupAccountTest do
 
   @directory %{
     binds: %{@alice => "alice-password", @svc => @svc_password},
-    entries: %{@alice => %{"uid" => ["alice"], "cn" => ["Alice Admin"]}},
+    entries: %{@alice => %{"uid" => ["alice"], "cn" => ["Alice Admin"], "entryUUID" => ["a-1"]}},
     groups: [
       %{dn: "cn=macaw,cn=groups,#{@base}", cn: "macaw", members: ["alice"]},
       %{dn: "cn=macaw-admin,cn=groups,#{@base}", cn: "macaw-admin", members: ["alice"]}
@@ -148,14 +148,15 @@ defmodule Macaw.Auth.Native.Source.Ldap.GroupAccountTest do
              "bind for the groups",
              "groups",
              "required group",
-             "roles"
+             "roles",
+             "external id"
            ]
 
     assert Enum.all?(steps, &(elem(&1, 1) == :ok))
     assert {"bind for the groups", :ok, "bound as #{@svc}"} = Enum.at(steps, 6)
     assert {"groups", :ok, groups} = Enum.at(steps, 7)
     assert groups =~ "macaw-admin"
-    assert {"roles", :ok, "admin"} = List.last(steps)
+    assert {"roles", :ok, "admin"} = Enum.at(steps, 9)
     refute inspect(steps) =~ @svc_password
     refute inspect(steps) =~ "alice-password"
 

@@ -154,7 +154,7 @@ normalize_username(" Alice ") is {:ok, "alice"}; "not a name!", "", a 65-charact
 
 ## 6. The external id {#auth-external-id}
 
-A directory identifies an entry by an id of its own (an LDAP source's `id_attr`, [07 §3](07-native-ldap.md#auth-ldap-flow)): **the id is the binary the directory gave,** whatever its bytes. An `entryUUID` is text, an `objectGUID` sixteen bytes that mostly don't print. The source hands it over as it is (`attrs.external_id`), and the row holds it as `external_id`; a local user has none (nil).
+A directory identifies an entry by an id of its own (an LDAP source's `id_attr`, [07 §3](07-native-ldap.md#auth-ldap-flow)): **the id is the binary the directory gave,** whatever its bytes. An `entryUUID` is text, an `objectGUID` sixteen bytes that mostly don't print. The source hands it over as it is (`attrs.external_id`), and the row holds it as `external_id`; a local user has none (nil). An LDAP source never gives a DN in its place unless its `id_attr` is `:dn` ([07 §3](07-native-ldap.md#auth-ldap-flow), #66).
 
 **The column holds one spelling of it for every value: lower-case hex of its bytes** (`Macaw.Auth.Native.ExternalId`, an Ecto type, `:string` in the database). Encoding at this edge, never in the source, is what keeps it one id:
 - **no value has two spellings,** and **no two values share one:** hex is a bijection on byte strings. (Earlier releases kept the value itself when it printed and hex otherwise, so the text `"00ff"` and the bytes `<<0, 255>>` were both spelled `00ff`, and one id's spelling turned on a test of its bytes);
