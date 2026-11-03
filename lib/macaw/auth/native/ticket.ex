@@ -14,7 +14,7 @@ defmodule Macaw.Auth.Native.Ticket do
   - **Sealed at the edge.** Only `issue/5`'s sealed bytes leave the
     process: the term, as `:erlang.term_to_binary/1`, sealed with
     `Macaw.Auth.Native.Seal` under the key derived from the configured
-    `sealing_key` (`Macaw.Auth.Native.Seal.key!/1`, the caller's), its
+    `sealing_key` (`Macaw.Auth.Native.Seal.key/1`'s, the caller's), its
     associated data `"macaw_auth enrollment_ticket"`, so neither a stored
     TOTP secret nor any other sealed value passes for a ticket.
   - **Ten minutes** (`ttl_seconds/0`), a constant: `open/3` refuses a
@@ -46,7 +46,7 @@ defmodule Macaw.Auth.Native.Ticket do
 
   @doc """
   Seals a ticket for `account_id` with `purpose`, issued at `now` (unix
-  seconds), carrying `sealed_secret`, under `key` (`Macaw.Auth.Native.Seal.key!/1`):
+  seconds), carrying `sealed_secret`, under `key` (`Macaw.Auth.Native.Seal.key/1`'s):
   the bytes the client holds.
   """
   @spec issue(binary(), purpose(), Ecto.UUID.t(), binary(), integer()) :: binary()

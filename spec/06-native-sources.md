@@ -104,7 +104,7 @@ ann signs in with mail and cn, then with neither: her row keeps her email and di
 - **a row with that username that another source owns** (a local user, or another directory's) **is never taken over:** `{:error, :username_taken}`. A directory that happens to have an `owner` entry doesn't become the local `owner`;
 - **a disabled row stays refused,** `{:error, :disabled}`, whatever the directory says, and is left as it is;
 - **a directory username that isn't a valid one** is `{:error, :invalid_username}`, and no row is made;
-- **two first sign-ins at once:** the second insert fails on the unique username; it re-reads, once, and uses the row the other made. Any other insert failure is a bug, and raises.
+- **two first sign-ins at once:** the second insert fails on the unique username; it re-reads, once, and uses the row the other made. **Any other insert failure is the entry's** (a value the users table can't hold): `{:error, :invalid_entry}`, the sign-in refused and logged naming the directory and the fields, never their values (#21).
 
 ```test:provision-first
 a directory user's first sign-in makes a row with source "nas", no hash, the directory's display name and roles, and extra %{"groups" => ["staff"]}; the next sign-in finds the same row (one row in all)

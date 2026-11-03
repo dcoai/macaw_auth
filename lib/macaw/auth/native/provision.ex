@@ -29,6 +29,8 @@ defmodule Macaw.Auth.Native.Provision do
 
   alias Macaw.Auth.Native.UserRecord
 
+  require Logger
+
   @doc """
   The row for a directory user the source `name` accepted, made or
   refreshed: `{:ok, record}` or `{:error, :username_taken | :disabled |
@@ -36,7 +38,8 @@ defmodule Macaw.Auth.Native.Provision do
   """
   @spec directory_user(module(), String.t(), map()) ::
           {:ok, UserRecord.t()}
-          | {:error, :username_taken | :disabled | :invalid_username | :identity_changed}
+          | {:error,
+             :username_taken | :disabled | :invalid_username | :identity_changed | :invalid_entry}
   def directory_user(repo, name, attrs), do: directory_user(repo, name, attrs, true)
 
   defp directory_user(repo, name, attrs, retry) do
@@ -74,11 +77,13 @@ defmodule Macaw.Auth.Native.Provision do
       {:ok, record} ->
         {:ok, record}
 
-      # Two first sign-ins at once: the other made the row, so use it.
+      # Two first sign-ins at once: the other made the row, so use it. Any other
+      # refusal is the entry's (a value the table can't hold): refused, named by its
+      # fields in the log, never their values (#21).
       {:error, changeset} ->
         cond do
           not taken?(changeset) ->
-            raise Ecto.InvalidChangesetError, action: :insert, changeset: changeset
+            invalid_entry(name, changeset)
 
           retry ->
             directory_user(repo, name, attrs, false)
@@ -87,6 +92,18 @@ defmodule Macaw.Auth.Native.Provision do
             {:error, :username_taken}
         end
     end
+  end
+
+  defp invalid_entry(source, changeset) do
+    fields =
+      changeset.errors |> Keyword.keys() |> Enum.uniq() |> Enum.map_join(", ", &to_string/1)
+
+    Logger.warning(
+      "macaw_auth: the directory #{source} gave an entry the users table can't hold " <>
+        "(#{fields}); the sign-in is refused"
+    )
+
+    {:error, :invalid_entry}
   end
 
   defp taken?(%Ecto.Changeset{errors: errors}) do

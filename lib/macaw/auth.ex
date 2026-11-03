@@ -62,22 +62,36 @@ defmodule Macaw.Auth do
   def backend, do: Application.fetch_env!(:macaw_auth, :backend)
 
   @doc """
-  A configured path (`:sign_in`, `:home`, a step), else its default. A
-  name neither configured nor one of the defaults raises `ArgumentError`
-  naming it.
+  A path by name: the configured one (`config :macaw_auth, paths:`, which
+  may name the host's own), else the library's default for its names
+  (`:sign_in`, `:sign_out`, `:home`, `:second_factor`,
+  `:second_factor_enroll`, `:password_change`). `{:ok, path}`, or
+  `{:error, {:unknown_path, name}}` for a name neither configured nor one
+  of those (#21).
   """
-  @spec path(atom()) :: String.t()
+  @spec path(term()) :: {:ok, String.t()} | {:error, {:unknown_path, term()}}
   def path(name) do
-    paths = Application.get_env(:macaw_auth, :paths, %{})
+    case Map.get(Application.get_env(:macaw_auth, :paths, %{}), name) ||
+           Map.get(@default_paths, name) do
+      nil -> {:error, {:unknown_path, name}}
+      path -> {:ok, path}
+    end
+  end
 
-    case Map.get(paths, name) || Map.get(@default_paths, name) do
-      nil ->
+  @doc """
+  `path/1`'s path; raises `ArgumentError` naming the name, the setting and
+  every known name where it errs. The library's own names always answer.
+  """
+  @spec path!(term()) :: String.t()
+  def path!(name) do
+    case path(name) do
+      {:ok, path} ->
+        path
+
+      {:error, {:unknown_path, name}} ->
         raise ArgumentError,
               "unknown path #{inspect(name)}: neither configured (config :macaw_auth, paths:) " <>
                 "nor one of #{@known_paths}"
-
-      path ->
-        path
     end
   end
 
@@ -111,7 +125,7 @@ defmodule Macaw.Auth do
 
   @doc "The paths reachable while a session owes `step`."
   @spec allowed_paths(step()) :: [String.t()]
-  def allowed_paths(step), do: [path(step), path(:sign_out)]
+  def allowed_paths(step), do: [path!(step), path!(:sign_out)]
 
   @doc "Checks credentials through the backend."
   @spec authenticate(map(), keyword()) :: {:ok, User.t()} | {:error, term()}

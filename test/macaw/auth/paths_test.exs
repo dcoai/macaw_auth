@@ -16,11 +16,16 @@ defmodule Macaw.Auth.PathsTest do
   end
 
   @tag verifies: "paths-unknown"
-  test "a path neither configured nor known raises ArgumentError naming it" do
+  test "a path neither configured nor known is an error value naming it; path! raises there" do
     Application.put_env(:macaw_auth, :paths, %{reports: "/reports"})
-    assert Auth.path(:reports) == "/reports"
+    assert Auth.path(:reports) == {:ok, "/reports"}
+    assert Auth.path!(:reports) == "/reports"
 
-    error = assert_raise ArgumentError, fn -> Auth.path(:no_such_path) end
+    for name <- [:no_such_path, "sign_in", nil, 7] do
+      assert Auth.path(name) == {:error, {:unknown_path, name}}
+    end
+
+    error = assert_raise ArgumentError, fn -> Auth.path!(:no_such_path) end
     assert error.message =~ ":no_such_path"
   end
 
@@ -37,7 +42,7 @@ defmodule Macaw.Auth.PathsTest do
                :second_factor_enroll,
                :password_change
              ],
-             &{&1, Auth.path(&1)}
+             &{&1, Auth.path!(&1)}
            ) == %{
              sign_in: "/login",
              sign_out: "/logout",
@@ -48,14 +53,14 @@ defmodule Macaw.Auth.PathsTest do
            }
 
     Application.put_env(:macaw_auth, :paths, %{home: "/home"})
-    assert Auth.path(:home) == "/home"
-    assert Auth.path(:sign_in) == "/login"
+    assert Auth.path!(:home) == "/home"
+    assert Auth.path!(:sign_in) == "/login"
   end
 
   @tag verifies: "auth-paths"
   test "an unknown name's message names it, the setting and every known name" do
     Application.put_env(:macaw_auth, :paths, %{reports: "/reports"})
-    error = assert_raise ArgumentError, fn -> Auth.path(:no_such_path) end
+    error = assert_raise ArgumentError, fn -> Auth.path!(:no_such_path) end
 
     assert error.message ==
              "unknown path :no_such_path: neither configured (config :macaw_auth, paths:) " <>

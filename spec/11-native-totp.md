@@ -137,11 +137,11 @@ a refused ticket counts nothing; five wrong codes on an owed ticket count 5 on {
 - **the format:** `<<1, iv::12 bytes, tag::16 bytes, ciphertext>>`, the first byte a version so a later scheme can be told apart, and **a fresh random IV for every seal** (`Macaw.Auth.Native.Seal.seal/3`);
 - `Macaw.Auth.Native.Seal.unseal/3` gives `{:ok, plaintext}`, or `{:error, :wrong_key}` for anything that fails to authenticate: a different key, a tampered value, another row's value, garbage.
 
-**A key fault is loud, never a refusal.** `Macaw.Auth.Native.SealingKeyError` is raised, its message naming the fault and **never the key:**
+**A key fault is loud, and a value, never a wrong code** (#21). It is **logged as an error,** `"macaw_auth: the second factor is unavailable: "` and the fault, naming the fault and **never the key**, and answered **`{:error, :second_factor_unavailable}`** by `enroll_begin/3`, `open_ticket/3`, `enrollment/2`, `enroll_confirm/3` and `verify/3`, and through them by the backend's second-factor calls ([01 §2.7](01-contract.md#auth-backend-verify), [§2.10](01-contract.md#auth-backend-enroll)), never as `:invalid_code` or `:invalid_ticket` and never a raise on a request. `Macaw.Auth.Native.Seal.key/1` answers the key as a value; `Seal.key!/1`, its twin, raises `Macaw.Auth.Native.SealingKeyError` with the same words for a host that asks for the raise. The faults:
 - **a missing key** at first use, with the second factor optional (a policy that requires it refuses a missing key at boot, [05 §2](05-native-config.md#auth-native-config)): `"… sealing_key is not set; …"`;
 - **a function's result** that isn't a binary of 32 bytes: `"… sealing_key <Module>.<function>/<arity> did not return a binary of at least 32 bytes"` (its arguments are never shown: they may hold a secret);
 - **a short literal key** would be raised too, but the configuration already refuses it ([05 §2](05-native-config.md#auth-native-config));
-- **a stored secret that doesn't unseal** with the configured key: `"a stored TOTP secret does not unseal with the configured sealing_key: the key has changed since it was sealed, or the row was altered"`. An operator's fault, not a wrong code: raised, so it is seen, rather than every enrolled user being silently refused.
+- **a stored secret that doesn't unseal** with the configured key: `"a stored TOTP secret does not unseal with the configured sealing_key: the key has changed since it was sealed, or the row was altered"`. An operator's fault, not a wrong code: logged as an error, so it is seen, rather than every enrolled user being silently told their code was wrong.
 
 The secret leaves `Macaw.Auth.Native.Totp` only from `enroll_begin/3` and `enrollment/2`, for the enrollment page; between the pages it travels only sealed, inside the ticket (§3.1).
 
@@ -154,11 +154,11 @@ sealing "secret" twice under one key gives two different values, each unsealing 
 ```
 
 ```test:seal-wrong-key
-a value sealed for "user a" doesn't unseal under another key, nor for "user b", and "garbage" doesn't either, each {:error, :wrong_key}; after the configured key changes, verifying an enrolled user's code raises SealingKeyError "does not unseal with the configured sealing_key"
+a value sealed for "user a" doesn't unseal under another key, nor for "user b", and "garbage" doesn't either, each {:error, :wrong_key}; after the configured key changes, verifying an enrolled user's code is {:error, :second_factor_unavailable}, logged "does not unseal with the configured sealing_key"
 ```
 
 ```test:seal-row-bound
-alice's sealed secret copied onto enrolled bob's row raises SealingKeyError when bob's code is verified
+alice's sealed secret copied onto enrolled bob's row makes bob's code {:error, :second_factor_unavailable}
 ```
 
 ```test:seal-short-key-config
@@ -166,7 +166,11 @@ Config.parse with sealing_key "too short a key" is {:error, "sealing_key: must b
 ```
 
 ```test:seal-key-missing
-with no sealing_key, enroll_begin raises "sealing_key is not set"; with an MFA returning a short key, "sealing_key Macaw.Auth.Native.TotpTest.key/1 did not return"; with an MFA returning 44 bytes, enrollment begins
+with no sealing_key, enroll_begin is {:error, :second_factor_unavailable}, logged "sealing_key is not set"; with an MFA returning a short key, logged "sealing_key Macaw.Auth.Native.TotpTest.key/1 did not return"; with an MFA returning 44 bytes, enrollment begins; Seal.key!(nil) raises SealingKeyError
+```
+
+```test:second-factor-unavailable
+an enrolled user's session, after the sealing key changes, verifies a right code as {:error, :second_factor_unavailable}; with no key, enrollment of any ticket and enroll_begin are too
 ```
 
 ## 5. Verifying a code {#auth-totp-verify}

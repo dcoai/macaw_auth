@@ -105,7 +105,7 @@ the inspection of a parsed configuration contains neither "sealing_key" nor the 
 ### 2.1 Reading it once {#auth-native-config-load}
 
 - `Macaw.Auth.Native.Config.parse/2` parses a keyword list or map: `{:ok, config}` or `{:error, message}`. Its option `:env` (a map) is the environment `{:env, VAR}` secrets resolve from, by default the process's.
-- `Macaw.Auth.Native.Config.load!/0` parses the application's configuration and keeps it; a fault raises `Macaw.Auth.Native.Config.Error` with `"config :macaw_auth, Macaw.Auth.Native: "` and the fault. **It runs when the application starts with `backend: Macaw.Auth.Native`:** the backend's `check_config!/0` calls it and returns `:ok`, and the application calls that ([01 §2.9](01-contract.md#auth-backend-check-config)), so a bad configuration refuses boot rather than a sign-in.
+- `Macaw.Auth.Native.Config.load/0` parses the application's configuration and keeps it: `{:ok, config}`, or `{:error, message}` (#21); `load!/0` is its twin, raising `Macaw.Auth.Native.Config.Error` with `"config :macaw_auth, Macaw.Auth.Native: "` and the fault. **It runs when the application starts with `backend: Macaw.Auth.Native`:** the backend's `check_config!/0` calls it and returns `:ok`, and the application calls that ([01 §2.9](01-contract.md#auth-backend-check-config)), so a bad configuration refuses boot rather than a sign-in.
 - The parsed configuration is kept in `:persistent_term`: `Macaw.Auth.Native.Config.get/0` reads it, loading it at first use when boot didn't, and `Macaw.Auth.Native.Config.put/1` replaces it (tests swap it).
 
 ```test:native-check-config

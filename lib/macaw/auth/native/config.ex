@@ -239,11 +239,20 @@ defmodule Macaw.Auth.Native.Config do
       else: :ok
   end
 
-  @doc "Reads and parses the application's configuration; raises `Error` naming the fault."
+  @doc """
+  Reads and parses the application's configuration, and records it for
+  this node: `{:ok, config}` or `{:error, message}` naming the fault.
+  """
+  @spec load() :: {:ok, t()} | {:error, String.t()}
+  def load do
+    with {:ok, config} <- read(), do: {:ok, put(config)}
+  end
+
+  @doc "`load/0`'s configuration; raises `Error` with its message where it errs."
   @spec load!() :: t()
   def load! do
-    case read() do
-      {:ok, config} -> put(config)
+    case load() do
+      {:ok, config} -> config
       {:error, message} -> raise Error, message
     end
   end

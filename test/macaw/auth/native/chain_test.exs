@@ -310,7 +310,7 @@ defmodule Macaw.Auth.Native.ChainTest do
     end
 
     @tag verifies: "auth-provision"
-    test "directory_user/3 merges extra, re-reads once after a racing insert, and raises on any other failure" do
+    test "directory_user/3 merges extra, re-reads once after a racing insert, and refuses any other failure as :invalid_entry" do
       alias Macaw.Auth.Native.Provision
 
       attrs = %{
@@ -344,10 +344,16 @@ defmodule Macaw.Auth.Native.ChainTest do
       assert Provision.directory_user(RacingRepo, "nas", attrs) == {:error, :username_taken}
       assert Repo.aggregate(UserRecord, :count) == 1
 
-      # Any other insert failure is a bug, and raises.
-      assert_raise Ecto.InvalidChangesetError, fn ->
-        Provision.directory_user(Repo, "nas", %{attrs | username: "zoe", roles: "admin"})
-      end
+      # Any other insert failure is the entry's: a value, logged by field, never the values.
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Provision.directory_user(Repo, "nas", %{attrs | username: "zoe", roles: "admin"}) ==
+                   {:error, :invalid_entry}
+        end)
+
+      assert log =~ "the directory nas gave an entry the users table can't hold (roles)"
+      refute log =~ "\"admin\""
+      refute Repo.get_by(UserRecord, username: "zoe")
     end
   end
 end

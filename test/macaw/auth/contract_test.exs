@@ -612,8 +612,8 @@ defmodule Macaw.Auth.ContractTest do
     @tag verifies: "allowed-paths"
     test "while a step is owed, only its page and sign-out" do
       assert Auth.allowed_paths(:second_factor) == [
-               Auth.path(:second_factor),
-               Auth.path(:sign_out)
+               Auth.path!(:second_factor),
+               Auth.path!(:sign_out)
              ]
     end
 
@@ -622,7 +622,7 @@ defmodule Macaw.Auth.ContractTest do
       assert Auth.steps() == [:second_factor, :password_change]
 
       for step <- Auth.steps(),
-          do: assert(Auth.allowed_paths(step) == [Auth.path(step), Auth.path(:sign_out)])
+          do: assert(Auth.allowed_paths(step) == [Auth.path!(step), Auth.path!(:sign_out)])
 
       user = user(%{second_factor: :enrolled, must_change_password: true})
       assert Auth.pending_step(user, session(%{second_factor_passed: false})) == :second_factor

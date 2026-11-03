@@ -278,9 +278,31 @@ defmodule Macaw.Auth.Native.TotpTest do
       {user, secret, _} = enrolled!()
       configure!(sealing_key: :crypto.strong_rand_bytes(32))
 
-      assert_raise SealingKeyError, ~r/does not unseal with the configured sealing_key/, fn ->
-        Totp.verify(user, Totp.code(secret, at(300)), now: at(300))
-      end
+      assert ExUnit.CaptureLog.capture_log(fn ->
+               assert Totp.verify(user, Totp.code(secret, at(300)), now: at(300)) ==
+                        {:error, :second_factor_unavailable}
+             end) =~ "does not unseal with the configured sealing_key"
+    end
+
+    @tag verifies: "second-factor-unavailable"
+    test "a key fault reaches the contract as :second_factor_unavailable, never a wrong code or a raise (#21)" do
+      {user, secret, _} = enrolled!()
+      {:ok, _token, session} = Native.create_session(user, now: at(300))
+      configure!(sealing_key: :crypto.strong_rand_bytes(32))
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert Native.verify_second_factor(session.id, Totp.code(secret, at(300)), now: at(300)) ==
+                 {:error, :second_factor_unavailable}
+
+        assert Native.enrollment("any ticket", now: at(300)) == {:error, :invalid_ticket}
+
+        configure!(sealing_key: nil, totp_required: false)
+
+        assert Native.enrollment("any ticket", now: at(300)) ==
+                 {:error, :second_factor_unavailable}
+
+        assert Native.enroll_begin(user!()) == {:error, :second_factor_unavailable}
+      end)
     end
 
     @tag verifies: "seal-row-bound"
@@ -292,9 +314,10 @@ defmodule Macaw.Auth.Native.TotpTest do
         set: [totp_secret_sealed: row(alice).totp_secret_sealed]
       )
 
-      assert_raise SealingKeyError, fn ->
-        Totp.verify(bob, Totp.code(secret, at(300)), now: at(300))
-      end
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert Totp.verify(bob, Totp.code(secret, at(300)), now: at(300)) ==
+                 {:error, :second_factor_unavailable}
+      end)
     end
 
     @tag verifies: "seal-short-key-config"
@@ -314,15 +337,19 @@ defmodule Macaw.Auth.Native.TotpTest do
     test "a missing key, or a function's short one, is a named error at first use" do
       configure!(sealing_key: nil)
 
-      assert_raise SealingKeyError, ~r/sealing_key is not set/, fn ->
-        Native.enroll_begin(user!())
-      end
+      # A value, logged as an error naming the fault (#21): never a raise on a request.
+      assert ExUnit.CaptureLog.capture_log(fn ->
+               assert Native.enroll_begin(user!()) == {:error, :second_factor_unavailable}
+             end) =~ "sealing_key is not set"
 
       configure!(sealing_key: {__MODULE__, :key, ["short"]})
 
-      assert_raise SealingKeyError,
-                   ~r/sealing_key Macaw.Auth.Native.TotpTest.key\/1 did not return/,
-                   fn -> Native.enroll_begin(user!()) end
+      assert ExUnit.CaptureLog.capture_log(fn ->
+               assert Native.enroll_begin(user!()) == {:error, :second_factor_unavailable}
+             end) =~ "sealing_key Macaw.Auth.Native.TotpTest.key/1 did not return"
+
+      # Its twin still raises, for a host that asks by name.
+      assert_raise SealingKeyError, ~r/sealing_key is not set/, fn -> Seal.key!(nil) end
 
       configure!(sealing_key: {__MODULE__, :key, [Base.encode64(@key)]})
       assert {:ok, _} = Native.enroll_begin(user!())
@@ -802,14 +829,18 @@ defmodule Macaw.Auth.Native.TotpTest do
       other = :crypto.strong_rand_bytes(32)
       configure!(sealing_key: other)
 
-      error =
-        assert_raise SealingKeyError, fn ->
-          Totp.verify(user, Totp.code(secret, at(300)), now: at(300))
-        end
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Totp.verify(user, Totp.code(secret, at(300)), now: at(300)) ==
+                   {:error, :second_factor_unavailable}
+        end)
 
-      assert error.message ==
-               "a stored TOTP secret does not unseal with the configured sealing_key: " <>
-                 "the key has changed since it was sealed, or the row was altered"
+      assert log =~
+               "macaw_auth: the second factor is unavailable: a stored TOTP secret does not " <>
+                 "unseal with the configured sealing_key: the key has changed since it was " <>
+                 "sealed, or the row was altered"
+
+      refute log =~ Base.encode64(other)
     end
 
     @tag verifies: "auth-totp-verify"

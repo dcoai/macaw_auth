@@ -194,7 +194,7 @@ defmodule Macaw.Auth.Plug do
   def require_authenticated(conn, _opts) do
     case {conn.assigns[:current_user], conn.assigns[:pending_step]} do
       {nil, _} ->
-        conn |> remember_return() |> redirect(Auth.path(:sign_in))
+        conn |> remember_return() |> redirect(Auth.path!(:sign_in))
 
       {_user, nil} ->
         conn
@@ -202,7 +202,7 @@ defmodule Macaw.Auth.Plug do
       {_user, step} ->
         if conn.request_path in Auth.allowed_paths(step),
           do: conn,
-          else: redirect(conn, Auth.path(step))
+          else: redirect(conn, Auth.path!(step))
     end
   end
 
@@ -246,12 +246,12 @@ defmodule Macaw.Auth.Plug do
   defp admit(conn, allowed?) do
     case {conn.assigns[:current_user], conn.assigns[:pending_step]} do
       {nil, _} ->
-        conn |> remember_return() |> redirect(Auth.path(:sign_in))
+        conn |> remember_return() |> redirect(Auth.path!(:sign_in))
 
       {user, step} ->
         cond do
           step != nil and conn.request_path not in Auth.allowed_paths(step) ->
-            redirect(conn, Auth.path(step))
+            redirect(conn, Auth.path!(step))
 
           allowed?.(user) ->
             conn
@@ -268,7 +268,7 @@ defmodule Macaw.Auth.Plug do
   defp refuse(conn) do
     conn
     |> flash(:error, "You are not allowed to do that.")
-    |> redirect(Auth.path(:home))
+    |> redirect(Auth.path!(:home))
   end
 
   defp flash(%Plug.Conn{assigns: %{flash: _}} = conn, kind, message),
@@ -288,7 +288,7 @@ defmodule Macaw.Auth.Plug do
 
   @doc "Sends a signed-in visitor away from the sign-in page."
   def redirect_if_signed_in(conn, _opts) do
-    if conn.assigns[:current_user], do: redirect(conn, Auth.path(:home)), else: conn
+    if conn.assigns[:current_user], do: redirect(conn, Auth.path!(:home)), else: conn
   end
 
   @doc """
@@ -358,7 +358,7 @@ defmodule Macaw.Auth.Plug do
   defp refused(conn) do
     conn
     |> flash(:error, "You could not be signed in.")
-    |> redirect(Auth.path(:sign_in))
+    |> redirect(Auth.path!(:sign_in))
   end
 
   defp logged_in(conn, user, token, session, remember),
@@ -391,7 +391,7 @@ defmodule Macaw.Auth.Plug do
     |> keep_return(return_to)
     |> forget()
     |> signed_out()
-    |> redirect(Auth.path(:second_factor_enroll))
+    |> redirect(Auth.path!(:second_factor_enroll))
   end
 
   defp keep_return(conn, nil), do: conn
@@ -516,37 +516,54 @@ defmodule Macaw.Auth.Plug do
 
   # Secure can only be added: an https request always has it, and a
   # declared https public URL adds it to a plain one (behind a proxy).
-  defp secure?(conn), do: conn.scheme == :https or public_scheme() == :https
+  # A public URL that is no URL refused boot; read again here (a test may change it), it
+  # adds `secure`, failing closed.
+  defp secure?(conn) do
+    conn.scheme == :https or
+      case public_scheme() do
+        {:ok, scheme} -> scheme == :https
+        {:error, _fault} -> true
+      end
+  end
 
   @doc """
   The scheme of the host's public URL, `config :macaw_auth, public_url:`
-  (`"https://app.example.com"`): `:https` or `:http`, nil when none is
-  declared. Anything but an http or https URL with a host raises
-  `ArgumentError` naming the setting; the application reads it at start,
-  so such a value refuses boot.
+  (`"https://app.example.com"`): `{:ok, :https | :http}`, `{:ok, nil}`
+  when none is declared, or for anything but an http or https URL with a
+  host `{:error, message}` naming the setting. The application reads it
+  at start, so such a value refuses boot (#21).
   """
-  @spec public_scheme() :: :https | :http | nil
+  @spec public_scheme() :: {:ok, :https | :http | nil} | {:error, String.t()}
   def public_scheme do
     case Application.get_env(:macaw_auth, :public_url) do
-      nil -> nil
-      url -> scheme!(url)
+      nil -> {:ok, nil}
+      url -> scheme(url)
     end
   end
 
-  defp scheme!(url) when is_binary(url) do
+  @doc "`public_scheme/0`'s scheme; raises `ArgumentError` with its message where it errs."
+  @spec public_scheme!() :: :https | :http | nil
+  def public_scheme! do
+    case public_scheme() do
+      {:ok, scheme} -> scheme
+      {:error, message} -> raise ArgumentError, message
+    end
+  end
+
+  defp scheme(url) when is_binary(url) do
     case URI.new(url) do
-      {:ok, %URI{scheme: "https", host: host}} when host not in [nil, ""] -> :https
-      {:ok, %URI{scheme: "http", host: host}} when host not in [nil, ""] -> :http
+      {:ok, %URI{scheme: "https", host: host}} when host not in [nil, ""] -> {:ok, :https}
+      {:ok, %URI{scheme: "http", host: host}} when host not in [nil, ""] -> {:ok, :http}
       _ -> public_url_fault(url)
     end
   end
 
-  defp scheme!(url), do: public_url_fault(url)
+  defp scheme(url), do: public_url_fault(url)
 
   defp public_url_fault(url) do
-    raise ArgumentError,
-          "config :macaw_auth, public_url: must be an http or https URL with a host, " <>
-            "got #{inspect(url)}"
+    {:error,
+     "config :macaw_auth, public_url: must be an http or https URL with a host, " <>
+       "got #{inspect(url)}"}
   end
 
   @doc """
@@ -681,18 +698,18 @@ defmodule Macaw.Auth.Plug do
     |> configure_session(renew: true)
     |> clear_session()
     |> forget()
-    |> redirect(Auth.path(:sign_in))
+    |> redirect(Auth.path!(:sign_in))
   end
 
   @doc "Sends the browser to the session's next step, or where it was going."
   def continue(conn) do
     case conn.assigns[:pending_step] do
       nil ->
-        to = get_session(conn, @return_key) || Auth.path(:home)
+        to = get_session(conn, @return_key) || Auth.path!(:home)
         conn |> delete_session(@return_key) |> redirect(to)
 
       step ->
-        redirect(conn, Auth.path(step))
+        redirect(conn, Auth.path!(step))
     end
   end
 
@@ -719,7 +736,7 @@ defmodule Macaw.Auth.Plug do
   # check comes first because Phoenix raises on such a path, which would
   # fail the request rather than send it home.
   defp redirect(conn, to) do
-    to = if site_path?(to), do: to, else: Auth.path(:home)
+    to = if site_path?(to), do: to, else: Auth.path!(:home)
     conn |> Phoenix.Controller.redirect(to: to) |> halt()
   end
 

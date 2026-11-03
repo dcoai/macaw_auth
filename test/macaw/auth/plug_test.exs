@@ -148,8 +148,8 @@ defmodule Macaw.Auth.PlugTest do
     on_exit(fn -> Application.delete_env(:macaw_auth, :authorizer) end)
 
     for {attrs, step, page} <- [
-          {%{second_factor: :enrolled}, :second_factor, Auth.path(:second_factor)},
-          {%{must_change_password: true}, :password_change, Auth.path(:password_change)}
+          {%{second_factor: :enrolled}, :second_factor, Auth.path!(:second_factor)},
+          {%{must_change_password: true}, :password_change, Auth.path!(:password_change)}
         ] do
       {owing, _} = Mem.user!(Map.put(attrs, :roles, ["admin"]))
       conn = signed_in(owing, "/admin")
@@ -572,20 +572,28 @@ defmodule Macaw.Auth.PlugTest do
     end
 
     @tag verifies: "plug-public-url-checked"
-    test "the public URL is an http or https URL with a host, else ArgumentError naming it" do
-      assert AuthPlug.public_scheme() == nil
+    test "the public URL is an http or https URL with a host, else an error value naming it" do
+      assert AuthPlug.public_scheme() == {:ok, nil}
       with_public_url("https://app.example.com")
-      assert AuthPlug.public_scheme() == :https
+      assert AuthPlug.public_scheme() == {:ok, :https}
+      assert AuthPlug.public_scheme!() == :https
       with_public_url("http://app.example.com")
-      assert AuthPlug.public_scheme() == :http
+      assert AuthPlug.public_scheme() == {:ok, :http}
 
       for bad <- ["ftp://app.example.com", "https://", "app.example.com", :https] do
         with_public_url(bad)
 
-        assert_raise ArgumentError,
-                     "config :macaw_auth, public_url: must be an http or https URL with a host, " <>
-                       "got #{inspect(bad)}",
-                     &AuthPlug.public_scheme/0
+        message =
+          "config :macaw_auth, public_url: must be an http or https URL with a host, " <>
+            "got #{inspect(bad)}"
+
+        assert AuthPlug.public_scheme() == {:error, message}
+        assert_raise ArgumentError, message, &AuthPlug.public_scheme!/0
+
+        # A request never raises on it: the cookie fails closed, secure.
+        {user, _} = Mem.user!(%{})
+        conn = request("/login") |> AuthPlug.log_in(user, remember: true)
+        assert conn.resp_cookies[@remember].secure == true
       end
     end
 
@@ -1137,7 +1145,7 @@ defmodule Macaw.Auth.PlugTest do
       assert conn.assigns.pending_step == :second_factor
 
       conn = AuthPlug.authorize(conn, {:manage, resource: &__MODULE__.unasked_resource/1})
-      assert conn.halted and location(conn) == Auth.path(:second_factor)
+      assert conn.halted and location(conn) == Auth.path!(:second_factor)
     end
 
     @tag verifies: "auth-plug-redirect-signed-in"

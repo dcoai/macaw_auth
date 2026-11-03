@@ -49,6 +49,8 @@ defmodule Macaw.Auth.Native.Totp do
   import Ecto.Query
 
   alias Macaw.Auth.Native.{Config, RecoveryCodeRecord, Seal, Sessions, Ticket, UserRecord}
+
+  require Logger
   alias Macaw.Auth.User
 
   @step 30
@@ -104,12 +106,17 @@ defmodule Macaw.Auth.Native.Totp do
   """
   @spec enroll_begin(user(), Ticket.purpose(), keyword()) ::
           {:ok, %{ticket: binary(), secret: binary(), uri: String.t()}}
-          | {:error, :not_found | :disabled | :already_enrolled | :not_required}
+          | {:error,
+             :not_found
+             | :disabled
+             | :already_enrolled
+             | :not_required
+             | :second_factor_unavailable}
   def enroll_begin(user, purpose, opts \\ []) when purpose in [:owed, :chosen] do
     config = Config.get()
 
-    with {:ok, record} <- eligible(config, load(config, user), purpose) do
-      key = Seal.key!(config.sealing_key)
+    with {:ok, record} <- eligible(config, load(config, user), purpose),
+         {:ok, key} <- key(config) do
       secret = NimbleTOTP.secret(20)
       sealed = Seal.seal(secret, key, aad(record.id))
       ticket = Ticket.issue(key, purpose, record.id, sealed, now(opts))
@@ -140,16 +147,18 @@ defmodule Macaw.Auth.Native.Totp do
   required to enroll. Option `:now`.
   """
   @spec open_ticket(term(), [Ticket.purpose()], keyword()) ::
-          {:ok, Ticket.t(), UserRecord.t()} | {:error, :invalid_ticket}
+          {:ok, Ticket.t(), UserRecord.t()}
+          | {:error, :invalid_ticket | :second_factor_unavailable}
   def open_ticket(ticket, purposes, opts \\ []) do
     config = Config.get()
 
-    with {:ok, %{purpose: purpose} = term} <-
-           Ticket.open(Seal.key!(config.sealing_key), ticket, now(opts)),
+    with {:ok, key} <- key(config),
+         {:ok, %{purpose: purpose} = term} <- Ticket.open(key, ticket, now(opts)),
          true <- purpose in purposes,
          {:ok, record} <- eligible(config, load(config, term.account_id), purpose) do
       {:ok, term, record}
     else
+      {:error, :second_factor_unavailable} = unavailable -> unavailable
       _refused -> {:error, :invalid_ticket}
     end
   end
@@ -160,12 +169,14 @@ defmodule Macaw.Auth.Native.Totp do
   `open_ticket/3` refuses one. Option `:now`.
   """
   @spec enrollment(term(), keyword()) ::
-          {:ok, %{secret: binary(), uri: String.t()}} | {:error, :invalid_ticket}
+          {:ok, %{secret: binary(), uri: String.t()}}
+          | {:error, :invalid_ticket | :second_factor_unavailable}
   def enrollment(ticket, opts \\ []) do
     config = Config.get()
 
-    with {:ok, term, record} <- open_ticket(ticket, [:owed, :chosen], opts) do
-      {:ok, enrollment(config, record, unseal!(config, record.id, term.secret))}
+    with {:ok, term, record} <- open_ticket(ticket, [:owed, :chosen], opts),
+         {:ok, secret} <- unseal(config, record.id, term.secret) do
+      {:ok, enrollment(config, record, secret)}
     end
   end
 
@@ -184,12 +195,13 @@ defmodule Macaw.Auth.Native.Totp do
   neither, so of two confirmations of one ticket racing, one enrolls.
   """
   @spec enroll_confirm({Ticket.t(), UserRecord.t()}, term(), keyword()) ::
-          {:ok, [String.t()]} | {:error, :invalid_code | :invalid_ticket}
+          {:ok, [String.t()]}
+          | {:error, :invalid_code | :invalid_ticket | :second_factor_unavailable}
   def enroll_confirm({%{secret: sealed}, %UserRecord{} = record}, code, opts \\ []) do
     config = Config.get()
 
-    with {:ok, step} <-
-           matching_step(unseal!(config, record.id, sealed), totp(code), now(opts), nil) do
+    with {:ok, secret} <- unseal(config, record.id, sealed),
+         {:ok, step} <- matching_step(secret, totp(code), now(opts), nil) do
       confirm(config.repo, record, sealed, step, opts)
     end
   end
@@ -232,7 +244,8 @@ defmodule Macaw.Auth.Native.Totp do
   `{:error, :invalid_code}`, the same whatever was wrong (not enrolled, a
   wrong code, a replayed one).
   """
-  @spec verify(user(), term(), keyword()) :: :ok | {:error, :invalid_code}
+  @spec verify(user(), term(), keyword()) ::
+          :ok | {:error, :invalid_code | :second_factor_unavailable}
   def verify(user, code, opts \\ []) do
     %Config{repo: repo} = config = Config.get()
 
@@ -254,16 +267,12 @@ defmodule Macaw.Auth.Native.Totp do
   end
 
   defp verify_totp(config, record, code, now) do
-    with {:ok, step} <-
-           matching_step(
-             unseal!(config, record.id, record.totp_secret_sealed),
-             code,
-             now,
-             record.totp_last_step
-           ),
+    with {:ok, secret} <- unseal(config, record.id, record.totp_secret_sealed),
+         {:ok, step} <- matching_step(secret, code, now, record.totp_last_step),
          :ok <- claim_step(config.repo, record.id, step) do
       :ok
     else
+      {:error, :second_factor_unavailable} = unavailable -> unavailable
       _ -> {:error, :invalid_code}
     end
   end
@@ -499,19 +508,34 @@ defmodule Macaw.Auth.Native.Totp do
 
   defp aad(user_id), do: "macaw_auth totp_secret " <> user_id
 
-  # A secret that doesn't unseal is an operator's fault (the key changed),
-  # not a wrong code: raised, naming it, so it is seen rather than every
-  # enrolled user being silently refused.
-  defp unseal!(config, user_id, sealed) do
-    case Seal.unseal(sealed, Seal.key!(config.sealing_key), aad(user_id)) do
-      {:ok, secret} ->
-        secret
-
-      {:error, :wrong_key} ->
-        raise Macaw.Auth.Native.SealingKeyError,
-              "a stored TOTP secret does not unseal with the configured sealing_key: " <>
-                "the key has changed since it was sealed, or the row was altered"
+  # A key fault is the operator's, not a wrong code (#21): logged as an error naming it
+  # (never the key), so it is seen, and answered `:second_factor_unavailable`, so no
+  # enrolled user is told their code was wrong and no request crashes.
+  defp key(config) do
+    case Seal.key(config.sealing_key) do
+      {:ok, key} -> {:ok, key}
+      {:error, message} -> unavailable("config :macaw_auth, Macaw.Auth.Native: " <> message)
     end
+  end
+
+  defp unseal(config, user_id, sealed) do
+    with {:ok, key} <- key(config) do
+      case Seal.unseal(sealed, key, aad(user_id)) do
+        {:ok, secret} ->
+          {:ok, secret}
+
+        {:error, :wrong_key} ->
+          unavailable(
+            "a stored TOTP secret does not unseal with the configured sealing_key: " <>
+              "the key has changed since it was sealed, or the row was altered"
+          )
+      end
+    end
+  end
+
+  defp unavailable(message) do
+    Logger.error("macaw_auth: the second factor is unavailable: " <> message)
+    {:error, :second_factor_unavailable}
   end
 
   defp hash(code), do: :crypto.hash(:sha256, code)

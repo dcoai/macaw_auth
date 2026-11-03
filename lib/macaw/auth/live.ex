@@ -92,17 +92,17 @@ defmodule Macaw.Auth.Live do
   # is the resolved one.
   defp admit({:ok, user, user_session}, guard) do
     if step = Auth.pending_step(user, user_session) do
-      {:redirect, Auth.path(step)}
+      {:redirect, Auth.path!(step)}
     else
       guard = resolve(guard)
 
       if allowed?(user, guard),
         do: {:ok, user, user_session, guard},
-        else: {:redirect, Auth.path(:home)}
+        else: {:redirect, Auth.path!(:home)}
     end
   end
 
-  defp admit({:error, _}, _guard), do: {:redirect, Auth.path(:sign_in)}
+  defp admit({:error, _}, _guard), do: {:redirect, Auth.path!(:sign_in)}
 
   defp resolve({:authorize_unresolved, action, nil, _params, _socket}),
     do: {:authorize, action, nil}
@@ -129,7 +129,7 @@ defmodule Macaw.Auth.Live do
   @doc false
   def handle_guard({:sessions_revoked, ids}, socket) do
     if socket.assigns.current_session.id in ids,
-      do: {:halt, Phoenix.LiveView.redirect(socket, to: Auth.path(:sign_in))},
+      do: {:halt, Phoenix.LiveView.redirect(socket, to: Auth.path!(:sign_in))},
       else: {:halt, socket}
   end
 

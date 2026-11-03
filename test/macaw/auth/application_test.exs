@@ -157,10 +157,11 @@ defmodule Macaw.Auth.ApplicationTest do
   describe "the host's public URL, read at start" do
     @tag verifies: "plug-public-url-checked"
     test "one that is not an http or https URL refuses boot, named; a sound one starts" do
-      assert {:error, {:macaw_auth, {:bad_return, {_, {:EXIT, {%ArgumentError{} = e, _}}}}}} =
+      # The start's own error value (#21), not a crash inside it.
+      assert {:error, {:macaw_auth, {message, _}}} =
                boot_with(public_url: "ftp://app.example.com")
 
-      assert Exception.message(e) =~ "config :macaw_auth, public_url:"
+      assert message =~ "config :macaw_auth, public_url:"
       assert {:ok, _} = boot_with(public_url: "https://app.example.com")
       assert Application.get_env(:macaw_auth, :public_url) == nil
     end

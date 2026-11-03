@@ -108,7 +108,7 @@ for each backend: complete_step of a revoked session's id with :password_change 
 
 ### 2.7 verify_second_factor/3 {#auth-backend-verify}
 
-`verify_second_factor(session_id, code, opts)` checks a second-factor code (a TOTP code or a recovery code) for the session's user and, on success, completes the session's `:second_factor` step. **A code is accepted once:** the same code again is refused. A backend throttles these attempts as it does sign-ins. `:ok`, or `{:error, :invalid_code | :throttled}`, or the session's own refusal (`:invalid | :expired | :disabled`). Options: `:remote_ip`, `:now`. A backend without a second factor refuses every code (the Ash backend's `{:error, :unsupported}`).
+`verify_second_factor(session_id, code, opts)` checks a second-factor code (a TOTP code or a recovery code) for the session's user and, on success, completes the session's `:second_factor` step. **A code is accepted once:** the same code again is refused. A backend throttles these attempts as it does sign-ins. `:ok`, or `{:error, :invalid_code | :throttled}`, or the session's own refusal (`:invalid | :expired | :disabled`), or **`{:error, :second_factor_unavailable}`** when the backend can't check one for a fault of its own configuration (the native backend's sealing key, [11 §4](11-native-totp.md#auth-totp-seal)), never answered as a wrong code (#21); the enrollment calls (§2.10) may answer it too. Options: `:remote_ip`, `:now`. A backend without a second factor refuses every code (the Ash backend's `{:error, :unsupported}`).
 
 ### 2.8 session_idle_seconds/1 {#auth-backend-idle}
 
@@ -171,8 +171,10 @@ the facade passes change_password(1, "new pw", opts) to the backend unchanged an
 
 `:second_factor_enroll` is **the enrollment page's path,** where `Macaw.Auth.Plug.log_in/3` sends a user owing enrollment, holding a ticket and no session ([02 §7](02-plugs.md#auth-plug-log-in)); it is no step's (§4). A configured map need name only what it changes; the rest keep their defaults, and it may add names of its own. **A name neither configured nor in the table raises `ArgumentError`** naming it and the known names: `"unknown path :reports: neither configured (config :macaw_auth, paths:) nor one of :home, :password_change, …"`.
 
+**`Macaw.Auth.path/1` answers a value** (#21): `{:ok, path}` for a name configured (a host may name its own) or one of the library's, which always have their defaults, and `{:error, {:unknown_path, name}}` for any other. `Macaw.Auth.path!/1` is its twin, raising `ArgumentError` naming the name, the setting and every known name; the library calls it for its own names, which can't fail.
+
 ```test:paths-unknown
-with paths %{reports: "/reports"}, path(:reports) is "/reports", and path(:no_such_path) raises ArgumentError whose message contains ":no_such_path"
+with paths %{reports: "/reports"}, path(:reports) is {:ok, "/reports"} and path!(:reports) "/reports"; path of :no_such_path, "sign_in", nil or 7 is {:error, {:unknown_path, name}}, and path!(:no_such_path) raises ArgumentError whose message contains ":no_such_path"
 ```
 
 ```test:paths-defaults

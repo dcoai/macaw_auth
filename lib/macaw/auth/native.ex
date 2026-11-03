@@ -227,6 +227,7 @@ defmodule Macaw.Auth.Native do
   def enrollment_ticket(%User{} = user, opts \\ []) do
     case Totp.enroll_begin(user, :owed, opts) do
       {:ok, %{ticket: ticket}} -> {:ok, ticket}
+      {:error, :second_factor_unavailable} = unavailable -> unavailable
       {:error, _not_owed} -> {:error, :invalid}
     end
   end
@@ -238,7 +239,8 @@ defmodule Macaw.Auth.Native do
   """
   @impl Macaw.Auth.Backend
   @spec enrollment(term(), keyword()) ::
-          {:ok, %{secret: binary(), uri: String.t()}} | {:error, :invalid_ticket}
+          {:ok, %{secret: binary(), uri: String.t()}}
+          | {:error, :invalid_ticket | :second_factor_unavailable}
   def enrollment(ticket, opts \\ []), do: Totp.enrollment(ticket, opts)
 
   @doc """
@@ -277,7 +279,7 @@ defmodule Macaw.Auth.Native do
   """
   @spec enroll_begin(User.t(), keyword()) ::
           {:ok, %{ticket: binary(), secret: binary(), uri: String.t()}}
-          | {:error, :already_enrolled | :not_found | :disabled}
+          | {:error, :already_enrolled | :not_found | :disabled | :second_factor_unavailable}
   def enroll_begin(%User{} = user, opts \\ []), do: Totp.enroll_begin(user, :chosen, opts)
 
   @doc """
@@ -288,11 +290,15 @@ defmodule Macaw.Auth.Native do
   another account's.
   """
   @spec enroll_confirm(User.t(), term(), term(), keyword()) ::
-          {:ok, [String.t()]} | {:error, :invalid_code | :throttled | :invalid_ticket}
+          {:ok, [String.t()]}
+          | {:error, :invalid_code | :throttled | :invalid_ticket | :second_factor_unavailable}
   def enroll_confirm(%User{id: id}, ticket, code, opts \\ []) do
     case Totp.open_ticket(ticket, [:chosen], opts) do
       {:ok, %{account_id: ^id} = term, record} ->
         throttled(id, opts, fn -> Totp.enroll_confirm({term, record}, code, opts) end)
+
+      {:error, :second_factor_unavailable} = unavailable ->
+        unavailable
 
       _refused ->
         {:error, :invalid_ticket}
