@@ -114,7 +114,8 @@ defmodule Macaw.Auth.Test.MemoryBackend do
   # ── Backend ───────────────────────────────────────────────────────────
 
   @impl Macaw.Auth.Backend
-  def authenticate(%{username: name, password: password}, _opts) do
+  def authenticate(%{username: name, password: password}, _opts)
+      when is_binary(name) and is_binary(password) do
     given = :crypto.hash(:sha256, password)
 
     case :ets.lookup(@users, name) do
@@ -133,6 +134,9 @@ defmodule Macaw.Auth.Test.MemoryBackend do
         {:error, :invalid_credentials}
     end
   end
+
+  # Credentials of any other shape are a refusal, never a raise (the kit's #36).
+  def authenticate(_credentials, _opts), do: {:error, :invalid_credentials}
 
   # A user deleted since signing in gets no session.
   @impl Macaw.Auth.Backend
@@ -206,7 +210,17 @@ defmodule Macaw.Auth.Test.MemoryBackend do
 
   # Nothing to check: its users, sessions and idle limit are its own.
   @impl Macaw.Auth.Backend
-  def check_config!, do: :ok
+  def check_config! do
+    if :persistent_term.get({__MODULE__, :broken}, false),
+      do: raise(ArgumentError, "the memory backend's configuration is broken (break_config!/0)"),
+      else: :ok
+  end
+
+  @impl Macaw.Auth.Conformance.Fixtures
+  def break_config! do
+    :persistent_term.put({__MODULE__, :broken}, true)
+    fn -> :persistent_term.erase({__MODULE__, :broken}) && :ok end
+  end
 
   @impl Macaw.Auth.Backend
   def list_sessions(user_id, _opts) do

@@ -16,11 +16,16 @@ defmodule Macaw.Auth.Conformance do
   with `pending: [second_factor: "why"]`: the kit's tests that need it
   are then skipped, and say so in every test run's summary, rather than
   removed or passed by a fixture that pretends. The only capability so
-  far is `:second_factor` (enrolling, verifying and requiring one).
+  far are `:second_factor` (enrolling, verifying and requiring one) and
+  `:throttle` (holding back repeated failures, #36).
 
   The kit checks:
   - valid credentials sign in; a wrong password and an unknown user are the
-    same refusal (no enumeration); a disabled user is refused;
+    same refusal (no enumeration); a disabled user is refused; malformed
+    credentials (no keys, non-string values) are a refusal, never a raise;
+  - **repeated wrong passwords from one address hold back the right one**
+    (a throttle), unless `pending: [throttle: "why"]` says the backend has
+    none yet;
   - a session round-trips by token and by id; a garbage token is invalid;
   - a user deleted since signing in gets no session (`{:error, :invalid}`);
   - **no session token is ever stored as it is**;
@@ -43,7 +48,10 @@ defmodule Macaw.Auth.Conformance do
     enrollment it completed, or its account disabled;
   - the backend exports `check_config!/0`, the check the application
     makes at start, and it is `:ok` for the configuration the kit's tests
-    run under.
+    run under, and **raises once the fixture's `break_config!/0` has
+    broken it** (#36);
+  - verifying a second factor for a session id no session has is
+    `{:error, :invalid}`.
   """
 
   defmodule Fixtures do
@@ -82,6 +90,11 @@ defmodule Macaw.Auth.Conformance do
     previous step's, so the current one is still unspent.)
     """
     @callback enroll_second_factor!(Macaw.Auth.User.t()) :: (-> String.t())
+    @doc """
+    Breaks the backend's configuration so that `check_config!/0` refuses
+    it, and returns a function that puts it back (#36).
+    """
+    @callback break_config!() :: (-> :ok)
   end
 
   defmacro __using__(opts) do
@@ -97,6 +110,7 @@ defmodule Macaw.Auth.Conformance do
       @backend unquote(backend)
       @fixtures unquote(fixtures)
       @second_factor_pending Keyword.get(unquote(pending), :second_factor)
+      @throttle_pending Keyword.get(unquote(pending), :throttle)
 
       setup do
         previous = Application.get_env(:macaw_auth, :backend)
@@ -113,6 +127,17 @@ defmodule Macaw.Auth.Conformance do
       end
 
       describe "conformance: authenticate" do
+        test "malformed credentials are a refusal, never a raise" do
+          for credentials <- [
+                %{},
+                %{username: nil, password: nil},
+                %{username: 1, password: 2},
+                %{username: "nobody"},
+                %{password: "x"}
+              ],
+              do: assert({:error, _} = Auth.authenticate(credentials), inspect(credentials))
+        end
+
         test "valid credentials sign in" do
           {user, creds} = @fixtures.user!(%{})
           assert {:ok, %Auth.User{id: id}} = Auth.authenticate(creds)
@@ -264,6 +289,10 @@ defmodule Macaw.Auth.Conformance do
         if @second_factor_pending,
           do: @describetag(skip: "pending (second factor): " <> @second_factor_pending)
 
+        test "a code for a session id no session has is invalid" do
+          assert Auth.verify_second_factor(Ecto.UUID.generate(), "000000") == {:error, :invalid}
+        end
+
         test "an enrolled second factor is owed until completed" do
           {user, creds} = @fixtures.user!(%{second_factor: :enrolled})
           {:ok, user} = Auth.authenticate(creds)
@@ -405,6 +434,29 @@ defmodule Macaw.Auth.Conformance do
           Code.ensure_loaded!(@backend)
           assert function_exported?(@backend, :check_config!, 0)
           assert @backend.check_config!() == :ok
+        end
+
+        test "a broken configuration is refused by check_config!" do
+          restore = @fixtures.break_config!()
+          on_exit(restore)
+          assert %{__exception__: true} = catch_error(@backend.check_config!())
+          restore.()
+          assert @backend.check_config!() == :ok
+        end
+      end
+
+      describe "conformance: throttle" do
+        if @throttle_pending,
+          do: @describetag(skip: "pending (throttle): " <> @throttle_pending)
+
+        test "repeated wrong passwords from one address hold back the right one" do
+          {_user, creds} = @fixtures.user!(%{})
+          opts = [remote_ip: "192.0.2.250", now: ~U[2026-11-03 12:00:00Z]]
+          wrong = %{creds | password: creds.password <> "x"}
+          for _ <- 1..6, do: assert({:error, _} = Auth.authenticate(wrong, opts))
+
+          assert {:error, reason} = Auth.authenticate(creds, opts)
+          assert reason in [:throttled, :invalid_credentials]
         end
       end
 

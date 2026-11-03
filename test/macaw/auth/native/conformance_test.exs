@@ -14,13 +14,13 @@ defmodule Macaw.Auth.Native.ConformanceTest do
   # only the tests written in this file, so these check the kit from here.
 
   @tag verifies: "kit-native"
-  test "the kit's twenty-five tests run against the native backend, none skipped" do
+  test "the kit's twenty-nine tests run against the native backend, none skipped" do
     kit =
       for %ExUnit.Test{name: name} = test <- __ex_unit__().tests,
           String.starts_with?(Atom.to_string(name), "test conformance: "),
           do: test
 
-    assert length(kit) == 25
+    assert length(kit) == 29
     assert Enum.all?(kit, &(&1.tags[:skip] == nil))
   end
 
@@ -34,7 +34,8 @@ defmodule Macaw.Auth.Native.ConformanceTest do
                delete!: 1,
                idle_seconds: 0,
                stored_session_values: 0,
-               enroll_second_factor!: 1
+               enroll_second_factor!: 1,
+               break_config!: 0
              )
 
     for fixtures <- [NativeFixtures, Mem],

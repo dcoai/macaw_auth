@@ -49,6 +49,27 @@ defmodule Macaw.Auth.Test.NativeFixtures do
     Throttle.reset()
   end
 
+  # The application env's native configuration with an idle limit of zero days, which
+  # `Config.load!/0` refuses; the function puts the env back (#36).
+  @impl true
+  def break_config! do
+    previous = Application.get_env(:macaw_auth, Macaw.Auth.Native)
+
+    Application.put_env(
+      :macaw_auth,
+      Macaw.Auth.Native,
+      Keyword.put(previous || [], :session_idle_days, 0)
+    )
+
+    fn ->
+      if previous,
+        do: Application.put_env(:macaw_auth, Macaw.Auth.Native, previous),
+        else: Application.delete_env(:macaw_auth, Macaw.Auth.Native)
+
+      :ok
+    end
+  end
+
   @impl true
   def user!(attrs) do
     n = System.unique_integer([:positive])

@@ -3,7 +3,8 @@ defmodule Macaw.Auth.MemoryBackendConformanceTest do
   # and the kit itself is exercised in this library's CI.
   use Macaw.Auth.Conformance,
     backend: Macaw.Auth.Test.MemoryBackend,
-    fixtures: Macaw.Auth.Test.MemoryBackend
+    fixtures: Macaw.Auth.Test.MemoryBackend,
+    pending: [throttle: "the in-memory backend has no throttle"]
 
   alias Macaw.Auth.Test.MemoryBackend, as: Mem
 
@@ -17,13 +18,14 @@ defmodule Macaw.Auth.MemoryBackendConformanceTest do
   end
 
   @tag verifies: "kit-memory"
-  test "the kit's twenty-five tests run against the in-memory backend, none skipped" do
-    assert length(kit_tests()) == 25
-    assert Enum.all?(kit_tests(), &(&1.tags[:skip] == nil))
+  test "the kit's twenty-nine tests run against the in-memory backend, the throttle's skipped as pending" do
+    assert length(kit_tests()) == 29
+    {skipped, _run} = Enum.split_with(kit_tests(), & &1.tags[:skip])
+    assert [%{tags: %{describe: "conformance: throttle"}}] = skipped
   end
 
   @tag verifies: "auth-kit-checks"
-  test "the checks are twenty-five, in five groups, as the spec lists them" do
+  test "the checks are twenty-nine, in six groups, as the spec lists them" do
     groups =
       kit_tests()
       |> Enum.group_by(
@@ -37,7 +39,8 @@ defmodule Macaw.Auth.MemoryBackendConformanceTest do
                Enum.sort([
                  "valid credentials sign in",
                  "a wrong password and an unknown user are the same refusal",
-                 "a disabled user is refused"
+                 "a disabled user is refused",
+                 "malformed credentials are a refusal, never a raise"
                ]),
              "conformance: sessions" =>
                Enum.sort([
@@ -60,6 +63,7 @@ defmodule Macaw.Auth.MemoryBackendConformanceTest do
                ]),
              "conformance: second factor" =>
                Enum.sort([
+                 "a code for a session id no session has is invalid",
                  "an enrolled second factor is owed until completed",
                  "an enrolled user is reported so, and a valid code passes the step",
                  "a wrong code is refused, and the step is still owed",
@@ -69,7 +73,14 @@ defmodule Macaw.Auth.MemoryBackendConformanceTest do
                  "an enrollment ticket is spent by the enrollment it completes",
                  "an enrollment ticket of an account disabled during its lifetime is refused"
                ]),
-             "conformance: configuration" => ["the backend checks its configuration"]
+             "conformance: configuration" =>
+               Enum.sort([
+                 "the backend checks its configuration",
+                 "a broken configuration is refused by check_config!"
+               ]),
+             "conformance: throttle" => [
+               "repeated wrong passwords from one address hold back the right one"
+             ]
            }
   end
 
