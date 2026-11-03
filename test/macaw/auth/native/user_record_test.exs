@@ -1,7 +1,39 @@
 defmodule Macaw.Auth.Native.UserRecordTest do
   use Macaw.Auth.DataCase, async: false
+  use ExUnitProperties
 
   alias Macaw.Auth.Native.UserRecord
+
+  @tag verifies: "username-normalize-ascii"
+  test "only ASCII folds: the Kelvin sign and other look-alikes are refused, never another user (#34)" do
+    assert UserRecord.normalize_username("KATE") == {:ok, "kate"}
+
+    for name <- ["\u212Aate", "\u0130stanbul", "\u017Fam", "k\u0301ate", "ｋate"] do
+      assert UserRecord.normalize_username(name) == {:error, :invalid_username}, inspect(name)
+    end
+  end
+
+  @tag verifies: "username-normalize-bijection"
+  property "an accepted name is its input trimmed and ASCII-lower-cased, and only ASCII is accepted" do
+    check all(
+            name <-
+              one_of([
+                string(:printable),
+                string(:ascii),
+                string([?a..?z, ?A..?Z, ?0..?9, ?., ?_, ?@, ?+, ?-, 0x212A, 0x130, ?\s])
+              ]),
+            max_runs: 400
+          ) do
+      case UserRecord.normalize_username(name) do
+        {:ok, normal} ->
+          assert normal == name |> String.trim() |> String.downcase(:ascii)
+          assert String.match?(normal, ~r/\A[a-z0-9._@+-]+\z/)
+
+        {:error, :invalid_username} ->
+          :ok
+      end
+    end
+  end
 
   @tag verifies: "username-normalize"
   test "normalize_username trims and lower-cases, and refuses anything else" do

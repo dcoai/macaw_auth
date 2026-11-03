@@ -133,12 +133,20 @@ a directory username "Bad User" is refused :invalid_credentials and no row is ma
 ## 5. The users row {#auth-user-record}
 
 `Macaw.Auth.Native.UserRecord` is a row of `macaw_auth_users` ([12](12-native-migrations.md)):
-- **`username` is stored normalized** and unique. `Macaw.Auth.Native.UserRecord.normalize_username/1` trims and lower-cases, then requires **1–64 characters of `a-z 0-9 . _ @ + -`, starting with a letter or digit:** `{:ok, name}` or `{:error, :invalid_username}`. Nothing else is rewritten, so two distinct inputs never become one user, and `Alice` and `alice ` are one user on every database without a case-insensitive collation;
+- **`username` is stored normalized** and unique. `Macaw.Auth.Native.UserRecord.normalize_username/1` trims and lower-cases **ASCII only** (`String.downcase(name, :ascii)`: a Unicode fold admits U+212A KELVIN SIGN as `k`, so a distinct directory name would become `kate`, #34), then requires **1–64 characters of `a-z 0-9 . _ @ + -`, starting with a letter or digit:** `{:ok, name}` or `{:error, :invalid_username}`. Nothing else is rewritten, so two distinct inputs never become one user, and `Alice` and `alice ` are one user on every database without a case-insensitive collation;
 - `hashed_password` is nil for a directory user; `source` names the owning source (`"local"` by default); `roles` a list of strings (`[]`); `disabled_at` set means refused; `must_change_password` (false); `external_id` a directory user's id (§6), nil for a local user; `extra` (`%{}`) holds what a source knows beyond these (an LDAP DN, email) and the host's own fields;
 - `totp_secret_sealed`, `totp_enabled_at` and `totp_last_step` are the second factor's ([11](11-native-totp.md)): only `Macaw.Auth.Native.Totp` writes them, each by a conditional update, and `changeset/2` never casts them;
 - **`hashed_password` is never cast either** (#31): a password changes only through the backend (`create_user/1`, `set_password/3`, `change_password/3`, which put it as a change), so a host can't write a hash past the revocations a change must make;
 - `hashed_password` and `totp_secret_sealed` are redacted from inspection;
 - `Macaw.Auth.Native.UserRecord.changeset/2` casts the rest but `external_id`, which only `Macaw.Auth.Native.Provision` writes, requires `username` and `source`, normalizes the username (an invalid one is the error `"must be 1–64 of a-z 0-9 . _ @ + -"`) and checks it unique.
+
+```test:username-normalize-ascii
+KATE is kate; the Kelvin sign before "ate", a dotted capital I, a long s, a combining accent and a full-width k are each :invalid_username
+```
+
+```test:username-normalize-bijection
+over printable, ASCII and look-alike strings, an accepted name is exactly its input trimmed and ASCII-lower-cased, of the ASCII alphabet alone
+```
 
 ```test:username-normalize
 normalize_username(" Alice ") is {:ok, "alice"}; "not a name!", "", a 65-character name, "-x" and nil are {:error, :invalid_username}

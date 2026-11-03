@@ -68,7 +68,9 @@ defmodule Macaw.Auth.Native.UserRecord do
   """
   @spec normalize_username(term()) :: {:ok, String.t()} | {:error, :invalid_username}
   def normalize_username(input) when is_binary(input) do
-    name = input |> String.trim() |> String.downcase()
+    # ASCII folding only: Unicode folding admits U+212A KELVIN SIGN as "k", so a
+    # distinct name would become an existing user (#34).
+    name = input |> String.trim() |> String.downcase(:ascii)
     if name =~ @username, do: {:ok, name}, else: {:error, :invalid_username}
   end
 
