@@ -121,7 +121,11 @@ LDAPS with the test CA signs bob in; LDAPS by IP address (the certificate names 
 3. **Find the user's DN.** An empty username is `:user_not_found`. With a template, the username **RFC 4514-escaped** (§5.1) in place of `{username}`. With a search: the service bind (when `bind_dn` is set; refused, `:search_failed`), then a subtree search under `base_dn` with the filter built with the username as data (§5.3): no entry is `:user_not_found`, two or more `:ambiguous_user`, a refused search `:search_failed` (a base that doesn't exist is no entry).
 4. **Bind as that DN with the password;** refused, `:invalid_credentials`.
 5. **Read the entry:** a base-object search of the DN for the id, username, email and display-name attributes and `memberOf`. Not exactly one entry is `:user_not_found`; a refused search `:search_failed`.
-6. **The username** is the entry's first `username_attr` value, normalized as the users table requires ([06 §5](06-native-sources.md#auth-user-record)); not a valid one, `:invalid_username`. So the row's username is the directory's spelling, not what was typed.
+6. **The username** is the `username_attr` value **equal to the name typed** (both normalized as the users table requires, [06 §5](06-native-sources.md#auth-user-record)) when one is; else the attribute's **only** value; several values none of which is the name typed is ambiguous, `:invalid_username`, as is no valid value (#25). So a user who adds another user's name as a second value of a self-writable `uid` signs in as themself, never as the other, and a directory found by another attribute (a `mail` filter) still names its users by `username_attr`. A `username_attr` a user can rewrite alone, single-valued, is trust the directory extends; give `username_attr` an attribute users can't write.
+
+```test:directory-username-value
+an entry whose uid lists alice first and eve second signs in as eve, typed eve, and no alice row is made; an entry with two uids neither typed is :invalid_username
+```
 7. **The groups** (§4; refused, `:group_search_failed`, as is a refused bind as the groups' service account), then **`required_group`** (`:not_in_group`), then **the roles** (`:no_role`).
 
 The connection is closed after, whatever the outcome. **Every value sent to `:eldap`** (DN, password, filter value) **goes as its UTF-8 bytes,** so a non-ASCII password binds as the directory stored it (the old charlist conversion broke them).

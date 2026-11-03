@@ -121,7 +121,7 @@ defmodule Macaw.Auth.Native.Source.Ldap do
     with {:ok, dn} <- find_dn(conn, source, username),
          :ok <- bind(conn, dn, password),
          {:ok, entry} <- read_entry(conn, source, dn),
-         {:ok, name} <- username(source, entry),
+         {:ok, name} <- username(source, entry, username),
          {:ok, groups} <- groups(conn, source, dn, entry),
          :ok <- required_group(source, groups),
          {:ok, roles} <- roles(source, groups) do
@@ -324,10 +324,23 @@ defmodule Macaw.Auth.Native.Source.Ldap do
     end
   end
 
-  defp username(source, entry) do
-    case UserRecord.normalize_username(first(entry, source.username_attr)) do
-      {:ok, name} -> {:ok, name}
-      {:error, _} -> {:error, :invalid_username}
+  # The username the row takes: the `username_attr` value equal to the typed name (as
+  # normalized) when one is, else the attribute's only value; several values none of
+  # which is the typed name is ambiguous, refused (#25). So a user who adds another
+  # user's name as a second value of a self-writable attribute signs in as themself,
+  # and a directory searched by another attribute (`mail`) still names its users.
+  defp username(source, entry, typed) do
+    values = Map.get(entry, String.downcase(source.username_attr), [])
+
+    names =
+      for value <- values, {:ok, name} <- [UserRecord.normalize_username(value)], do: name
+
+    typed = with {:ok, name} <- UserRecord.normalize_username(typed), do: name
+
+    cond do
+      typed in names -> {:ok, typed}
+      length(values) == 1 and names != [] -> {:ok, hd(names)}
+      true -> {:error, :invalid_username}
     end
   end
 
@@ -473,7 +486,7 @@ defmodule Macaw.Auth.Native.Source.Ldap do
        fn _ -> "the password was accepted" end},
       {"read attributes", :entry, fn s -> read_entry(conn, source, s.dn) end,
        &describe_entry(source, &1)},
-      {"username", :username, fn s -> username(source, s.entry) end, &"#{&1}"}
+      {"username", :username, fn s -> username(source, s.entry, username) end, &"#{&1}"}
     ]
 
     access_steps = [

@@ -80,6 +80,7 @@ a row with source "nas" and no hash refuses "" and "anything" with :invalid_cred
 `Macaw.Auth.Native.Provision` is where the chain makes them: `Macaw.Auth.Native.Provision.directory_user/3` (`repo`, the source's name, its `attrs`) gives the row for a user a directory accepted (ported from exio's `External.resolve/2`):
 - **first sign-in:** a new row with the directory's normalized username, `source` the directory's name, **no password**, and its display name, roles, external id (§6) and `extra`;
 - **every later sign-in: the directory's word replaces** the row's roles, display name and external id, and its `extra` is merged over the row's. The directory is the authority on who is in which group, so a user removed from an admin group loses the role at their next sign-in, not whenever someone remembers to edit the row;
+- **a row whose external id the directory no longer gives** (the row holds one, and the entry's differs) **is refused,** `{:error, :identity_changed}`, the row left as it is, with telemetry `[:macaw_auth, :native, :identity_changed]` (`%{user_id, source}`): a recycled username (`jsmith` left, a new `jsmith` was made) never inherits the old person's row, its grants and its second factor (#25). An administrator decides: delete the row, or clear its `external_id` to accept the new entry. **Changing a source's `id_attr` changes every user's id:** clear that source's `external_id`s with the change, or each directory user is refused at their next sign-in;
 - **a row with that username that another source owns** (a local user, or another directory's) **is never taken over:** `{:error, :username_taken}`. A directory that happens to have an `owner` entry doesn't become the local `owner`;
 - **a disabled row stays refused,** `{:error, :disabled}`, whatever the directory says, and is left as it is;
 - **a directory username that isn't a valid one** is `{:error, :invalid_username}`, and no row is made;
@@ -133,7 +134,7 @@ A directory identifies an entry by an id of its own (an LDAP source's `id_attr`,
 - **a column value that isn't lower-case hex fails the load** (`ArgumentError`): a row written by anything else is a bug surfaced, not a value guessed at.
 
 ```test:external-id-spelling
-through the chain from the fake directory: an entryUUID, a 16-byte objectGUID and the printable "00ff" are stored as lower-case hex of their bytes ("30306666" for "00ff"), each read back as the directory gave it, and found by get_by external_id; without the attribute the source hands over the DN; the next sign-in writes the directory's new id over the row's; a local user's column is nil
+through the chain from the fake directory: an entryUUID, a 16-byte objectGUID and the printable "00ff" are stored as lower-case hex of their bytes ("30306666" for "00ff"), each read back as the directory gave it, and found by get_by external_id; without the attribute the source hands over the DN; a later sign-in whose id differs from the row's is refused, the row untouched, with identity_changed telemetry, and once an administrator clears the row's id the next sign-in writes the new one; a local user's column is nil
 ```
 
 ```test:external-id-load

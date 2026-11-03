@@ -17,7 +17,14 @@ defmodule Macaw.Auth.Native.Provision do
     directory that happens to have an `owner` entry doesn't become the
     local `owner`;
   - a disabled row stays refused (`:disabled`), whatever the directory
-    says, and is left as it is.
+    says, and is left as it is;
+  - **a row whose external id the directory no longer gives** (the row's
+    is set, and the entry's differs) is refused (`:identity_changed`) and
+    left as it is, with telemetry `[:macaw_auth, :native,
+    :identity_changed]`: a recycled username (`jsmith` left, a new
+    `jsmith` was made) never inherits the old person's row, grants and
+    second factor (#25). An administrator decides: delete the row, or
+    clear its `external_id` to accept the new entry.
   """
 
   alias Macaw.Auth.Native.UserRecord
@@ -25,19 +32,29 @@ defmodule Macaw.Auth.Native.Provision do
   @doc """
   The row for a directory user the source `name` accepted, made or
   refreshed: `{:ok, record}` or `{:error, :username_taken | :disabled |
-  :invalid_username}`.
+  :invalid_username | :identity_changed}`.
   """
   @spec directory_user(module(), String.t(), map()) ::
-          {:ok, UserRecord.t()} | {:error, :username_taken | :disabled | :invalid_username}
+          {:ok, UserRecord.t()}
+          | {:error, :username_taken | :disabled | :invalid_username | :identity_changed}
   def directory_user(repo, name, attrs), do: directory_user(repo, name, attrs, true)
 
   defp directory_user(repo, name, attrs, retry) do
     with {:ok, username} <- UserRecord.normalize_username(attrs.username) do
       case repo.get_by(UserRecord, username: username) do
-        nil -> insert(repo, name, %{attrs | username: username}, retry)
-        %UserRecord{source: ^name, disabled_at: nil} = record -> refresh(repo, record, attrs)
-        %UserRecord{source: ^name} -> {:error, :disabled}
-        %UserRecord{} -> {:error, :username_taken}
+        nil ->
+          insert(repo, name, %{attrs | username: username}, retry)
+
+        %UserRecord{source: ^name, disabled_at: nil} = record ->
+          if changed_identity?(record, attrs),
+            do: identity_changed(record, name),
+            else: refresh(repo, record, attrs)
+
+        %UserRecord{source: ^name} ->
+          {:error, :disabled}
+
+        %UserRecord{} ->
+          {:error, :username_taken}
       end
     end
   end
@@ -77,6 +94,22 @@ defmodule Macaw.Auth.Native.Provision do
       {_message, opts} -> opts[:constraint] == :unique
       nil -> false
     end
+  end
+
+  # The directory names this username a different entry than the one the row was made
+  # for: both ids known, and unequal.
+  defp changed_identity?(%UserRecord{external_id: held}, attrs) do
+    given = attrs[:external_id]
+    held != nil and given != nil and held != given
+  end
+
+  defp identity_changed(record, source) do
+    :telemetry.execute([:macaw_auth, :native, :identity_changed], %{count: 1}, %{
+      user_id: record.id,
+      source: source
+    })
+
+    {:error, :identity_changed}
   end
 
   # A changeset of a row that loaded can only fail through a bug: raised.

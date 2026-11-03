@@ -53,6 +53,33 @@ defmodule Macaw.Auth.Native.ExternalIdTest do
     Repo.query!("SELECT external_id FROM macaw_auth_users WHERE username = ?", [username]).rows
   end
 
+  @tag verifies: "directory-username-value"
+  test "the username is the attribute's value the user typed; a second value naming another user changes nothing (#25)" do
+    port =
+      FakeLdap.start(%{
+        binds: %{dn("eve") => "eve-pw", dn("amy") => "amy-pw", dn("two") => "two-pw"},
+        entries: %{
+          # Eve added Alice's name as a second uid of her own entry, listed first.
+          dn("eve") => %{"uid" => ["alice", "eve"], "entryUUID" => ["e-1"]},
+          dn("amy") => %{"uid" => ["amy"], "entryUUID" => ["a-1"]},
+          # Two values, neither the name typed: ambiguous.
+          dn("two") => %{"uid" => ["one", "other"], "entryUUID" => ["t-1"]}
+        }
+      })
+
+    configure!(sources: [source(port)])
+
+    assert {:ok, %User{username: "eve"}} =
+             Native.authenticate(%{username: "eve", password: "eve-pw"})
+
+    assert {:ok, %User{username: "amy"}} =
+             Native.authenticate(%{username: "amy", password: "amy-pw"})
+
+    refute Repo.get_by(UserRecord, username: "alice")
+
+    assert {:error, :invalid_username} = Ldap.authenticate(ldap(port), "two", "two-pw", [])
+  end
+
   @tag verifies: "external-id-spelling"
   test "printable and binary ids are both stored as lower-case hex, and read back as given" do
     port = FakeLdap.start(directory())
@@ -86,8 +113,32 @@ defmodule Macaw.Auth.Native.ExternalIdTest do
     assert {:ok, %{external_id: "uid=gus,cn=users," <> _}} =
              Ldap.authenticate(ldap(port), "gus", "gus-pw", [])
 
-    # Every later sign-in writes the directory's word: an id the directory changed is replaced.
+    # A later sign-in whose directory id differs from the row's is refused, the row left
+    # as it is (#25): the username may now name another person. Telemetry says so.
     configure!(sources: [source(port, %{id_attr: "objectGUID"})])
+    handler = "identity-changed-#{System.unique_integer([:positive])}"
+    test = self()
+
+    :telemetry.attach(
+      handler,
+      [:macaw_auth, :native, :identity_changed],
+      fn _, _, meta, _ ->
+        send(test, {:identity_changed, meta})
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    assert Native.authenticate(%{username: "uma", password: "uma-pw"}) ==
+             {:error, :invalid_credentials}
+
+    uma = Repo.get_by!(UserRecord, username: "uma")
+    assert uma.external_id == @uuid
+    assert_received {:identity_changed, %{user_id: id, source: "nas"}} when id == uma.id
+
+    # An administrator accepts the new entry by clearing the id: the next sign-in writes it.
+    uma |> Ecto.Changeset.change(external_id: nil) |> Repo.update!()
     assert {:ok, %User{}} = Native.authenticate(%{username: "uma", password: "uma-pw"})
     assert Repo.get_by!(UserRecord, username: "uma").external_id == "text"
     assert Repo.aggregate(UserRecord, :count) == 3
