@@ -63,7 +63,11 @@ neither template nor search, both, a template without {username}, a filter "(uid
 ### 1.4 Groups {#auth-ldap-groups-config}
 
 `groups` is absent (no groups), or one of:
-- **`%{from: :member_of}`** (or `"member_of"`): the entry's own `memberOf` values;
+- **`%{from: :member_of}`** (or `"member_of"`): the entry's own `memberOf` values; with **`base_dn`** too, only those under it (§4); a `base_dn` that isn't a non-empty string is `"…groups.base_dn: must be a non-empty string, a DN"`;
+
+  ```test:ldap-member-of-base-config
+  from: :member_of parses with base_dn nil, and with base_dn "cn=g"; a base_dn of "", 1 or :cn is refused, naming groups.base_dn
+  ```
 - **`%{base_dn, member_attr}`**, a search under `base_dn` for groups naming the user in `member_attr`: `member` (groupOfNames, the default), `uniqueMember`, or `memberUid` (posixGroup, which names the user by username). Another is `"…groups.member_attr: must be member, uniqueMember or memberUid"`.
 
 Anything else: `"…groups: must be %{from: :member_of} or %{base_dn: …, member_attr: …}"`.
@@ -126,7 +130,7 @@ LDAPS with the test CA signs bob in; LDAPS by IP address (the certificate names 
 ```test:directory-username-value
 an entry whose uid lists alice first and eve second signs in as eve, typed eve, and no alice row is made; an entry with two uids neither typed is :invalid_username
 ```
-7. **The groups** (§4; refused, `:group_search_failed`, as is a refused bind as the groups' service account), then **`required_group`** (`:not_in_group`), then **the roles** (`:no_role`).
+7. **The groups** (§4; refused, `:group_search_failed`, as is a refused bind as the groups' service account; a groups `base_dn` the directory doesn't have, `:group_base_missing`), then **`required_group`** (`:not_in_group`), then **the roles** (`:no_role`).
 
 The connection is closed after, whatever the outcome. **Every value sent to `:eldap`** (DN, password, filter value) **goes as its UTF-8 bytes,** so a non-ASCII password binds as the directory stored it (the old charlist conversion broke them).
 
@@ -150,10 +154,20 @@ search mode: alice signs in with ["admin"]; a wrong password is :invalid_credent
 ## 4. Groups and roles {#auth-ldap-groups}
 
 The user's groups, each a DN and a CN:
-- **`from: :member_of`:** the entry's `memberOf` values, each group's CN read from the DN's leading `cn=` (escaped characters kept);
-- **a search:** for `memberUid`, the entry's `username_attr` value **as the directory spells it**; for `member` and `uniqueMember`, the user's DN. The filter is an equality match with that value **as data**, a subtree search under the groups' `base_dn` for each group's `cn`. **In search mode, the service account binds again** first, to read the groups. **In direct-bind mode, the groups' service account** (§1.4), when there is one, **binds** after the user's bind succeeded (refused, `:group_search_failed`, logged naming the source and never the password), and the group search runs as it; without one, the user's own bind reads them. A wrong user password never reaches the service bind.
+- **`from: :member_of`:** the entry's `memberOf` values, each group's CN read from the DN's leading `cn=` (escaped characters kept); **with `groups.base_dn`, only the values under it** (the DN ends with `,` and the base, compared ignoring case and the spaces after commas); the others are no group of the user's (#35);
+- **a search:** for `memberUid`, the entry's `username_attr` value **as the directory spells it**; for `member` and `uniqueMember`, the user's DN. The filter is an equality match with that value **as data**, a subtree search under the groups' `base_dn` for each group's `cn`; **a `base_dn` the directory doesn't have** (`noSuchObject`) **is refused,** `:group_base_missing`, logged naming the source, rather than finding no groups, which would give every user the `default_role` and strip each admin's role in silence (#35). **In search mode, the service account binds again** first, to read the groups. **In direct-bind mode, the groups' service account** (§1.4), when there is one, **binds** after the user's bind succeeded (refused, `:group_search_failed`, logged naming the source and never the password), and the group search runs as it; without one, the user's own bind reads them. A wrong user password never reaches the service bind.
 
 **A group matches a name** (`Macaw.Auth.Native.Source.Ldap.member?/2`) when the name equals the group's DN or its CN, **ignoring case**.
+
+**What a CN trusts** (#35): a CN names a group anywhere the search reaches, so matching by CN trusts **everyone who can make a group there** with that name. In search mode that is the groups' `base_dn`; with `from: :member_of` and no `base_dn`, it is **the whole directory**: a user allowed to create groups in any OU makes `cn=macaw-admin` there and is mapped to `admin`. Where group creation is delegated, name `required_group` and `role_mapping` groups by **DN**, or give `from: :member_of` a `base_dn`.
+
+```test:ldap-member-of-base
+alice's memberOf is cn=macaw-admin,ou=delegated: without groups.base_dn she maps to admin; with base_dn cn=groups she gets the default role; a memberOf of the real group, spelled in upper case, against a base with a space after its comma, maps to admin
+```
+
+```test:ldap-group-base-missing
+a groups base_dn of cn=grups that the directory doesn't have refuses alice with :group_base_missing, logged; the diagnosis's last step is that error; the right base maps her to admin
+```
 - **`required_group`,** when set, must match one of the user's groups, or the user is refused (`:not_in_group`).
 - **The roles are every role every matching `role_mapping` group maps to,** each once. With none, the `default_role`; with no default either, the user is refused (`:no_role`).
 
@@ -274,7 +288,7 @@ valid_template? is true for (uid={username}) and an and/or over uid and mail; fa
 `Macaw.Auth.Native.Source.Ldap.knows?/2` decides whether a refusal is final in the chain ([06 §2](06-native-sources.md#auth-chain)):
 - **it doesn't know the user** after `:empty_password`, `:user_not_found`, `:plaintext_refused`, `:connect_failed`, `:tls_failed` or `:search_failed`: a directory that wasn't reached or found no such entry passes the attempt on, **so an unreachable directory never locks a local user out;**
 - **a direct-bind source's `:invalid_credentials` passes on too:** it can't tell a wrong password from a missing entry, both fail the bind, so "knows" comes from the refusal reason, as in exio;
-- **in search mode the entry was found, so a failed bind is final;** and every other reason (`:ambiguous_user`, `:group_search_failed`, `:not_in_group`, `:no_role`, `:invalid_username`) is final.
+- **in search mode the entry was found, so a failed bind is final;** and every other reason (`:ambiguous_user`, `:group_search_failed`, `:group_base_missing`, `:not_in_group`, `:no_role`, `:invalid_username`) is final.
 
 `Macaw.Auth.Native.Source.Ldap.explain/1` gives each reason a sentence, for logs and diagnostics:
 
@@ -289,6 +303,7 @@ valid_template? is true for (uid={username}) and an and/or over uid and mail; fa
 | `:user_not_found` | no entry matched the username |
 | `:ambiguous_user` | more than one entry matched the username |
 | `:group_search_failed` | the group search failed: the service bind was refused, or the directory refused the search |
+| `:group_base_missing` | the groups' base_dn does not exist in the directory: no group can be read, so no role either; check groups.base_dn |
 | `:not_in_group` | the user is not in the required group |
 | `:no_role` | no role_mapping matched the user's groups and there is no default_role |
 | `:invalid_username` | the directory's username attribute is not a valid username (1–64 of a-z 0-9 . _ @ + -) |

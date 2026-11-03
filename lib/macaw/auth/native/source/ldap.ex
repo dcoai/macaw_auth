@@ -92,6 +92,7 @@ defmodule Macaw.Auth.Native.Source.Ldap do
           | :user_not_found
           | :ambiguous_user
           | :group_search_failed
+          | :group_base_missing
           | :not_in_group
           | :no_role
           | :invalid_username
@@ -178,6 +179,11 @@ defmodule Macaw.Auth.Native.Source.Ldap do
 
   def explain(:user_not_found), do: "no entry matched the username"
   def explain(:ambiguous_user), do: "more than one entry matched the username"
+
+  def explain(:group_base_missing),
+    do:
+      "the groups' base_dn does not exist in the directory: no group can be read, so " <>
+        "no role either; check groups.base_dn"
 
   def explain(:group_search_failed),
     do:
@@ -346,8 +352,9 @@ defmodule Macaw.Auth.Native.Source.Ldap do
 
   defp groups(_conn, %{groups: nil}, _dn, _entry), do: {:ok, []}
 
-  defp groups(_conn, %{groups: %{from: :member_of}}, _dn, entry),
-    do: {:ok, for(dn <- Map.get(entry, "memberof", []), do: %{dn: dn, cn: cn(dn)})}
+  defp groups(_conn, %{groups: %{from: :member_of, base_dn: base}}, _dn, entry) do
+    {:ok, for(dn <- Map.get(entry, "memberof", []), under?(dn, base), do: %{dn: dn, cn: cn(dn)})}
+  end
 
   defp groups(conn, source, dn, entry) do
     with :ok <- group_bind(conn, source), do: search_groups(conn, source, dn, entry)
@@ -370,12 +377,31 @@ defmodule Macaw.Auth.Native.Source.Ldap do
     value = if attr == "memberUid", do: first(entry, source.username_attr) || "", else: dn
     filter = :eldap.equalityMatch(String.to_charlist(attr), bytes(value))
 
-    with {:ok, entries} <- search(conn, source, base, filter, ["cn"], :group_search_failed) do
+    with {:ok, entries} <-
+           search(
+             conn,
+             source,
+             base,
+             filter,
+             ["cn"],
+             :group_search_failed,
+             :eldap.wholeSubtree(),
+             :refuse
+           ) do
       {:ok,
        for {gdn, attrs} <- entries do
          %{dn: gdn, cn: List.first(Map.get(attrs, "cn", [])) || cn(gdn)}
        end}
     end
+  end
+
+  # A DN under `base` (or any, without one), compared ignoring case and the spaces after
+  # commas, as directories spell a DN either way.
+  defp under?(_dn, nil), do: true
+
+  defp under?(dn, base) do
+    spell = &(&1 |> String.downcase() |> String.replace(~r/,\s+/, ","))
+    String.ends_with?(spell.(dn), "," <> spell.(base))
   end
 
   defp required_group(%{required_group: nil}, _groups), do: :ok
@@ -554,8 +580,19 @@ defmodule Macaw.Auth.Native.Source.Ldap do
 
   # ── eldap ──────────────────────────────────────────────────────────────
 
-  # Entries as {dn, %{lower-case attribute => [binary values]}}.
-  defp search(conn, source, base, filter, attrs, reason, scope \\ :eldap.wholeSubtree()) do
+  # Entries as {dn, %{lower-case attribute => [binary values]}}. A base that doesn't
+  # exist (`noSuchObject`) finds nothing, but for the groups' base, `missing` `:refuse`:
+  # there it is a misconfiguration that would silently strip every user's roles (#35).
+  defp search(
+         conn,
+         source,
+         base,
+         filter,
+         attrs,
+         reason,
+         scope \\ :eldap.wholeSubtree(),
+         missing \\ :empty
+       ) do
     opts = [
       base: bytes(base),
       filter: filter,
@@ -572,7 +609,9 @@ defmodule Macaw.Auth.Native.Source.Ldap do
         {:ok, Enum.map(entries, &entry/1)}
 
       {:error, :noSuchObject} ->
-        {:ok, []}
+        if missing == :refuse,
+          do: {:error, warn(source, :group_base_missing)},
+          else: {:ok, []}
 
       {:error, _} ->
         {:error, warn(source, reason)}

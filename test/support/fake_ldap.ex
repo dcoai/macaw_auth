@@ -12,7 +12,9 @@ defmodule Macaw.Auth.Test.FakeLdap do
     member attribute whose value is in `members`;
   - `group_readers`: the DNs whose bind may read the groups (`:anyone`, the
     default, for any bind). Any other bind's group search finds nothing, as
-    a directory restricting reads does.
+    a directory restricting reads does;
+  - `bases`: the DNs a subtree search may start from (`:any`, the default);
+    one from any other answers `noSuchObject`, as a base that doesn't exist.
 
   It tells the process that started it each bind, `{:fake_ldap, :bind, dn,
   password}`, and each group search, `{:fake_ldap, :group_search, bound_dn}`.
@@ -26,7 +28,10 @@ defmodule Macaw.Auth.Test.FakeLdap do
     owner = self()
 
     directory =
-      Map.merge(%{binds: %{}, entries: %{}, groups: [], group_readers: :anyone}, directory)
+      Map.merge(
+        %{binds: %{}, entries: %{}, groups: [], group_readers: :anyone, bases: :any},
+        directory
+      )
 
     start_supervised!(
       Supervisor.child_spec(
@@ -102,6 +107,14 @@ defmodule Macaw.Auth.Test.FakeLdap do
     {:SearchRequest, base, scope, _deref, _size, _time, _types, filter, _attrs} = request
     base = to_string(base)
 
+    if dir.bases != :any and scope == :wholeSubtree and base not in dir.bases,
+      do: {:reply, [{:searchResDone, result(:noSuchObject)}], bound},
+      else: {:reply, found(dir, owner, bound, base, scope, filter), bound}
+  end
+
+  defp handle({:unbindRequest, _}, _dir, _owner, _bound), do: :close
+
+  defp found(dir, owner, bound, base, scope, filter) do
     found =
       case {scope, filter} do
         {:baseObject, _} ->
@@ -122,10 +135,8 @@ defmodule Macaw.Auth.Test.FakeLdap do
           for({name, values} <- attrs, do: {:PartialAttribute, name, values})}}
       end
 
-    {:reply, entries ++ [{:searchResDone, result(:success)}], bound}
+    entries ++ [{:searchResDone, result(:success)}]
   end
-
-  defp handle({:unbindRequest, _}, _dir, _owner, _bound), do: :close
 
   defp groups(dir, bound, value) do
     if dir.group_readers == :anyone or bound in dir.group_readers,

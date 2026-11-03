@@ -96,11 +96,17 @@ defmodule Macaw.Auth.Native.Settings do
     end
   end
 
+  # Empty is judged after the trim: a file holding only a newline is no secret (#35).
   def secret({:file, path}, _env) when is_binary(path) do
     case File.read(path) do
-      {:ok, text} when text != "" -> {:ok, String.trim_trailing(text, "\n")}
-      {:ok, _} -> {:error, "#{path} is empty"}
-      {:error, reason} -> {:error, "cannot read #{path}: #{:file.format_error(reason)}"}
+      {:ok, text} ->
+        case String.trim_trailing(text, "\n") do
+          "" -> {:error, "#{path} is empty"}
+          secret -> {:ok, secret}
+        end
+
+      {:error, reason} ->
+        {:error, "cannot read #{path}: #{:file.format_error(reason)}"}
     end
   end
 

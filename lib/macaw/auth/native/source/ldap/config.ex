@@ -21,7 +21,8 @@ defmodule Macaw.Auth.Native.Source.Ldap.Config do
   - **Groups:** `groups: %{base_dn, member_attr, bind_dn, bind_password}`
     with `member_attr` one of `member` (groupOfNames, the default),
     `uniqueMember`, or `memberUid` (posixGroup, matched by the username),
-    or `groups: %{from: :member_of}`. `bind_dn` and `bind_password`, set
+    or `groups: %{from: :member_of}` (with `base_dn`, only groups under it
+    count). `bind_dn` and `bind_password`, set
     together and only with `user_dn_template`, are the service account a
     direct-bind source reads the groups as; without them the user's own
     bind reads them.
@@ -229,8 +230,15 @@ defmodule Macaw.Auth.Native.Source.Ldap.Config do
 
   defp groups(_, _finding, name, _context), do: group_source(:bad, name)
 
-  defp group_source(%{from: from}, _name) when from in [:member_of, "member_of"],
-    do: {:ok, %{from: :member_of}}
+  # memberOf with a `base_dn`: only groups under it count, so a group made elsewhere in the
+  # tree with a mapped CN grants nothing (#35).
+  defp group_source(%{from: from} = g, name) when from in [:member_of, "member_of"] do
+    case Map.get(g, :base_dn) do
+      nil -> {:ok, %{from: :member_of, base_dn: nil}}
+      base when is_binary(base) and base != "" -> {:ok, %{from: :member_of, base_dn: base}}
+      _ -> Settings.fail(name, :"groups.base_dn", "must be a non-empty string, a DN")
+    end
+  end
 
   defp group_source(%{base_dn: base} = g, name) when is_binary(base) and base != "" do
     attr = Map.get(g, :member_attr, "member")
