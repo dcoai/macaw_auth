@@ -138,7 +138,7 @@ a refused ticket counts nothing; five wrong codes on an owed ticket count 5 on {
 - `Macaw.Auth.Native.Seal.unseal/3` gives `{:ok, plaintext}`, or `{:error, :wrong_key}` for anything that fails to authenticate: a different key, a tampered value, another row's value, garbage.
 
 **A key fault is loud, never a refusal.** `Macaw.Auth.Native.SealingKeyError` is raised, its message naming the fault and **never the key:**
-- **a missing key** at first use: `"… sealing_key is not set; …"`;
+- **a missing key** at first use, with the second factor optional (a policy that requires it refuses a missing key at boot, [05 §2](05-native-config.md#auth-native-config)): `"… sealing_key is not set; …"`;
 - **a function's result** that isn't a binary of 32 bytes: `"… sealing_key <Module>.<function>/<arity> did not return a binary of at least 32 bytes"` (its arguments are never shown: they may hold a secret);
 - **a short literal key** would be raised too, but the configuration already refuses it ([05 §2](05-native-config.md#auth-native-config));
 - **a stored secret that doesn't unseal** with the configured key: `"a stored TOTP secret does not unseal with the configured sealing_key: the key has changed since it was sealed, or the row was altered"`. An operator's fault, not a wrong code: raised, so it is seen, rather than every enrolled user being silently refused.

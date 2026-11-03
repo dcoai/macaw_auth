@@ -39,37 +39,48 @@ defmodule Macaw.Auth.Native.Seal do
   def min_bytes, do: @min_bytes
 
   @doc """
-  The AES key from the configured `sealing_key`; raises
-  `Macaw.Auth.Native.SealingKeyError` when it is missing, short, or its
-  function returns something that isn't a key.
+  The AES key from the configured `sealing_key`: `{:ok, key}`, or
+  `{:error, message}` when it is missing, short, or its function returns
+  something that isn't a key. The configuration calls it at boot for a
+  function's key (#27), so a key that can't be had refuses boot.
   """
-  @spec key!(key_source()) :: binary()
-  def key!(nil) do
-    raise Macaw.Auth.Native.SealingKeyError,
-          "config :macaw_auth, Macaw.Auth.Native: sealing_key is not set; the second " <>
-            "factor's secrets are sealed with it (a binary of at least #{@min_bytes} bytes, " <>
-            "or {module, function, args} returning one)"
+  @spec key(key_source()) :: {:ok, binary()} | {:error, String.t()}
+  def key(nil) do
+    {:error,
+     "sealing_key is not set; the second factor's secrets are sealed with it (a binary " <>
+       "of at least #{@min_bytes} bytes, or {module, function, args} returning one)"}
   end
 
-  def key!({module, function, args} = source)
+  def key({module, function, args} = source)
       when is_atom(module) and is_atom(function) and is_list(args) do
     case apply(module, function, args) do
       key when is_binary(key) and byte_size(key) >= @min_bytes ->
-        derive(key)
+        {:ok, derive(key)}
 
       _ ->
-        raise Macaw.Auth.Native.SealingKeyError,
-              "config :macaw_auth, Macaw.Auth.Native: sealing_key #{describe(source)} " <>
-                "did not return a binary of at least #{@min_bytes} bytes"
+        {:error,
+         "sealing_key #{describe(source)} did not return a binary of at least #{@min_bytes} bytes"}
     end
   end
 
-  def key!(key) when is_binary(key) and byte_size(key) >= @min_bytes, do: derive(key)
+  def key(key) when is_binary(key) and byte_size(key) >= @min_bytes, do: {:ok, derive(key)}
 
-  def key!(_short) do
-    raise Macaw.Auth.Native.SealingKeyError,
-          "config :macaw_auth, Macaw.Auth.Native: sealing_key must be at least " <>
-            "#{@min_bytes} bytes"
+  def key(_short), do: {:error, "sealing_key must be at least #{@min_bytes} bytes"}
+
+  @doc """
+  `key/1`'s key, raising `Macaw.Auth.Native.SealingKeyError` with its
+  message where it errs.
+  """
+  @spec key!(key_source()) :: binary()
+  def key!(source) do
+    case key(source) do
+      {:ok, key} ->
+        key
+
+      {:error, message} ->
+        raise Macaw.Auth.Native.SealingKeyError,
+              "config :macaw_auth, Macaw.Auth.Native: " <> message
+    end
   end
 
   # The function's name, never its arguments: they may hold a secret.

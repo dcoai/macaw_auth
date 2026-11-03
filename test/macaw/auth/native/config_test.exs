@@ -248,6 +248,46 @@ defmodule Macaw.Auth.Native.ConfigTest do
                  fn -> Config.load!() end
   end
 
+  @doc false
+  def short_key, do: "short"
+  @doc false
+  def good_key, do: String.duplicate("k", 32)
+
+  @tag verifies: "native-config-key-required"
+  test "a configuration that would fail every required enrollment refuses boot (#27)" do
+    # A policy that requires a second factor needs the key its enrollments seal with.
+    for required <- [true, ["admin"]] do
+      assert parse(totp_required: required) ==
+               {:error, "sealing_key: is required when totp_required is set"}
+    end
+
+    # Optional TOTP may still defer the key to first use.
+    assert {:ok, %Config{totp_required: false, sealing_key: nil}} = parse([])
+
+    # A function's key is called once at load!: one returning no key refuses boot.
+    previous = Application.get_env(:macaw_auth, Macaw.Auth.Native)
+    on_exit(fn -> Application.put_env(:macaw_auth, Macaw.Auth.Native, previous) end)
+
+    Application.put_env(:macaw_auth, Macaw.Auth.Native,
+      repo: @repo,
+      totp_required: true,
+      sealing_key: {__MODULE__, :short_key, []}
+    )
+
+    assert_raise Config.Error,
+                 "config :macaw_auth, Macaw.Auth.Native: sealing_key " <>
+                   "#{inspect(__MODULE__)}.short_key/0 did not return a binary of at least 32 bytes",
+                 fn -> Config.load!() end
+
+    Application.put_env(:macaw_auth, Macaw.Auth.Native,
+      repo: @repo,
+      totp_required: true,
+      sealing_key: {__MODULE__, :good_key, []}
+    )
+
+    assert %Config{totp_required: true} = Config.load!()
+  end
+
   # Each section's own text, beside the hints inside it.
   describe "the sections of spec 05 and 06" do
     @tag verifies: "auth-native-config"
@@ -275,8 +315,11 @@ defmodule Macaw.Auth.Native.ConfigTest do
       # totp_issuer, totp_required and sealing_key: what each accepts.
       assert {:ok, %Config{totp_issuer: "My App"}} = parse(totp_issuer: "My App")
       assert {:error, "totp_issuer: must be a non-empty string" <> _} = parse(totp_issuer: "")
-      assert {:ok, %Config{totp_required: true}} = parse(totp_required: true)
-      assert {:ok, %Config{totp_required: ["admin"]}} = parse(totp_required: ["admin"])
+      key = String.duplicate("k", 32)
+      assert {:ok, %Config{totp_required: true}} = parse(totp_required: true, sealing_key: key)
+
+      assert {:ok, %Config{totp_required: ["admin"]}} =
+               parse(totp_required: ["admin"], sealing_key: key)
 
       assert {:ok, %Config{sealing_key: {SomeKeys, :key, []}}} =
                parse(sealing_key: {SomeKeys, :key, []})

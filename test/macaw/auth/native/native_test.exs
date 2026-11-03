@@ -236,7 +236,7 @@ defmodule Macaw.Auth.NativeTest do
              }
 
       # second_factor follows the configured policy.
-      configure!(totp_required: true)
+      configure!(totp_required: true, sealing_key: String.duplicate("k", 32))
       assert Native.to_user(row).second_factor == :required
 
       # Optional fields, and the source the configured password source's name.

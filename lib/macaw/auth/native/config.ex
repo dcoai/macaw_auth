@@ -95,7 +95,8 @@ defmodule Macaw.Auth.Native.Config do
          {:ok, idle_days} <- idle_days(Map.get(config, :session_idle_days, 14)),
          {:ok, issuer} <- issuer(Map.get(config, :totp_issuer, "Macaw")),
          {:ok, required} <- required(Map.get(config, :totp_required, false)),
-         {:ok, sealing_key} <- sealing_key(Map.get(config, :sealing_key)) do
+         {:ok, sealing_key} <- sealing_key(Map.get(config, :sealing_key)),
+         :ok <- key_required(required, sealing_key) do
       {:ok,
        %__MODULE__{
          repo: repo,
@@ -130,6 +131,15 @@ defmodule Macaw.Auth.Native.Config do
 
   defp required(other),
     do: {:error, "totp_required: must be false, true or a list of roles, got #{inspect(other)}"}
+
+  # A policy that requires a second factor enrolls users, and enrolling seals their
+  # secret: without a key every such sign-in would fail, the first admin's too (#27).
+  defp key_required(false, _key), do: :ok
+
+  defp key_required(_required, nil),
+    do: {:error, "sealing_key: is required when totp_required is set"}
+
+  defp key_required(_required, _key), do: :ok
 
   # Never inspected: a value here may be the key itself.
   defp sealing_key(nil), do: {:ok, nil}
@@ -229,12 +239,22 @@ defmodule Macaw.Auth.Native.Config do
     end
   end
 
+  # A function's key is called once here, so one that returns no key refuses boot rather
+  # than the first enrollment (#27). A literal key was judged by `parse/2`.
   defp read do
-    case parse(Application.get_env(:macaw_auth, Macaw.Auth.Native, [])) do
-      {:ok, config} -> {:ok, config}
+    with {:ok, config} <- parse(Application.get_env(:macaw_auth, Macaw.Auth.Native, [])),
+         :ok <- function_key(config.sealing_key) do
+      {:ok, config}
+    else
       {:error, message} -> {:error, "config :macaw_auth, Macaw.Auth.Native: " <> message}
     end
   end
+
+  defp function_key({_module, _function, _args} = source) do
+    with {:ok, _key} <- Seal.key(source), do: :ok
+  end
+
+  defp function_key(_literal_or_nil), do: :ok
 
   @doc "Records a parsed configuration for this node (tests swap it)."
   @spec put(t()) :: t()

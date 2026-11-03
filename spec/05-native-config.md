@@ -83,7 +83,11 @@ a throttled attempt emits %{count: 1} with %{result: :error, reason: :throttled,
 - **An unknown key is a fault:** `":shade: is not a Macaw.Auth.Native setting"`.
 - **Faults read as `<key>: <what is wrong>`:** `"repo: is required (the host's Ecto.Repo)"`, `"session_idle_days: must be an integer in 1..3650, got 0"`, `"totp_issuer: must not contain a colon"`, `"totp_required: a list of roles must be non-empty role names (strings)"`, `"sealing_key: must be at least 32 bytes"`; a source's as `sources[<name>].<key>: …` ([06 §1.1](06-native-sources.md#auth-source-settings)).
 - **A source map may use string keys and a string `type`,** as a JSON or `config.exs` file writes them; a known key or type becomes its atom only by lookup among the known ones, never by creating an atom. An unknown type is `"sources: unknown type :oauth; one of :password, :ldap"`.
-- **The sealing key is never shown:** the struct's inspection leaves `sealing_key` out, and no message contains it. A literal key shorter than 32 bytes is refused here; a missing one, or a function's short result, at first use ([11 §4](11-native-totp.md#auth-totp-seal)).
+- **The sealing key is never shown:** the struct's inspection leaves `sealing_key` out, and no message contains it. A literal key shorter than 32 bytes is refused here. **A missing key is refused here when `totp_required` is set** (`true` or a list of roles): `"sealing_key: is required when totp_required is set"`, since every user the policy requires to enroll, the first admin among them, would otherwise fail at sign-in (#27); with the second factor optional it is refused at first use ([11 §4](11-native-totp.md#auth-totp-seal)). **A function's key is called once when the configuration is read** (`load!/0`, `fetch/0`), through `Macaw.Auth.Native.Seal.key/1` (`{:ok, key}` or `{:error, message}`; `key!/1` its raising twin), so one that returns no key refuses boot; it is called again at each use, so a rotating source keeps rotating.
+
+```test:native-config-key-required
+totp_required true or ["admin"] without a sealing_key is {:error, "sealing_key: is required when totp_required is set"}; without totp_required, no key parses; load! with a function key returning "short" raises Config.Error naming the function, and with one returning 32 bytes loads
+```
 
 ```test:native-config-defaults
 parse([repo: Repo]) gives the Bcrypt hasher, one Password source named "local", session_idle_days 14, totp_issuer "Macaw", totp_required false, sealing_key nil
