@@ -26,6 +26,50 @@ defmodule Macaw.Auth.Native.HasherTest do
     refute Argon2.owns?(Bcrypt.hash("x"))
   end
 
+  @tag verifies: "hasher-unreadable"
+  test "a stored hash an algorithm claims but can't read is false, at the configured work (#58)" do
+    alias Macaw.Auth.Test.CountingHasher
+
+    real = Argon2.hash("secret")
+    [_, type, version, params, salt, digest] = String.split(real, "$")
+
+    # Each is a hash argon2_elixir raised on.
+    unreadable = [
+      "$argon2id$v=19$m=65536,t=3,p=4$x$y",
+      "$argon2id$garbage",
+      "$argon2",
+      Enum.join(["", type, version, params, salt <> "==", digest], "$"),
+      Enum.join(["", type, version, "t=1,m=8,p=1", salt, digest], "$"),
+      Enum.join(["", "argon2x", version, params, salt, digest], "$"),
+      real <> "$extra",
+      Enum.join(["", type, version, params, salt, binary_part(digest, 0, 10)], "$"),
+      Enum.join(["", type, version, params, "", digest], "$"),
+      Enum.join(["", type, version, "m=99999999,t=1,p=1", salt, digest], "$")
+    ]
+
+    for hash <- unreadable do
+      refute Argon2.well_formed?(hash), hash
+
+      for configured <- [Bcrypt, Argon2],
+          do: refute(Hasher.verify(configured, "secret", hash), hash)
+
+      # One configured verification's work, as for a hash no algorithm owns.
+      assert CountingHasher.work(fn -> refute Hasher.verify(CountingHasher, "secret", hash) end) ==
+               [:no_user_verify],
+             hash
+    end
+
+    # A malformed bcrypt hash is false too, never a raise.
+    for hash <- ["$2b$12$garbage", "$2b$", "$2y$04$" <> String.duplicate("x", 53)],
+        configured <- [Bcrypt, Argon2],
+        do: refute(Hasher.verify(configured, "secret", hash), hash)
+
+    # A real hash, and one in the format before versions, still read.
+    assert Argon2.well_formed?(real)
+    assert Hasher.verify(Bcrypt, "secret", real)
+    assert Argon2.well_formed?(String.replace(real, "$" <> version, ""))
+  end
+
   @tag verifies: "hasher-params"
   test "a changed bcrypt cost or argon2 parameter needs a rehash" do
     bcrypt = Bcrypt.hash("secret")

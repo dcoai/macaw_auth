@@ -12,6 +12,7 @@ defmodule Macaw.Auth.UntrustedInputTest do
   use ExUnitProperties
 
   import Plug.Test
+  import Ecto.Query, only: [where: 2]
 
   alias Macaw.Auth
   alias Macaw.Auth.Native
@@ -136,6 +137,37 @@ defmodule Macaw.Auth.UntrustedInputTest do
           ) do
       assert answered?(Config.parse([{:repo, Repo} | Enum.to_list(config)], env: %{}))
       assert answered?(Config.parse(config, env: %{}))
+    end
+  end
+
+  @tag verifies: "untrusted-stored-hash"
+  property "a stored password hash of any bytes refuses the sign-in, never a raise (#58)" do
+    record = local_user!("hal", "correct horse")
+    real = Native.Hasher.Argon2.hash("correct horse")
+
+    check all(
+            hash <-
+              one_of([
+                binary(),
+                map(binary(), &("$argon2id$" <> &1)),
+                map(binary(), &("$argon2id$v=19$m=256,t=1,p=1$" <> &1)),
+                map(binary(), &("$2b$" <> &1)),
+                map(binary(), &("$2y$04$" <> &1)),
+                # The real hash with one byte changed, or cut short.
+                map(integer(1..(byte_size(real) - 1)), fn i ->
+                  <<head::binary-size(^i), _, rest::binary>> = real
+                  head <> "#" <> rest
+                end),
+                map(integer(1..(byte_size(real) - 1)), &binary_part(real, 0, &1))
+              ]),
+            max_runs: 150
+          ) do
+      # Each run a first attempt: the throttle would refuse the sixth unchecked.
+      :ok = Native.Throttle.reset()
+      Repo.update_all(where(Native.UserRecord, id: ^record.id), set: [hashed_password: hash])
+
+      assert {:error, :invalid_credentials} =
+               Native.authenticate(%{username: "hal", password: "correct horse"})
     end
   end
 

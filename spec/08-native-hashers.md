@@ -42,6 +42,16 @@ the behavior has six callbacks, and a module defining every one of them but one 
 - **`Macaw.Auth.Native.Hasher.Bcrypt`** (`bcrypt_elixir`): it owns hashes beginning `$2a$`, `$2b$` or `$2y$`. **A `$2y$` hash** (PHP's, the same algorithm as `$2b$`, which bcrypt_elixir doesn't read) **is verified as `$2b$`** and needs a rehash, so its row is rewritten as `$2b$` at the user's first sign-in (#26). Its cost is bcrypt_elixir's own setting, `config :bcrypt_elixir, log_rounds:` (default 12); a hash at another cost (the two digits after the second `$`), or one it can't read, needs a rehash.
 - **`Macaw.Auth.Native.Hasher.Argon2`** (`argon2_elixir`): it owns hashes beginning `$argon2`. Its parameters are argon2_elixir's own settings (`argon2_type` default 2, argon2id; `m_cost` 16, so `m=65536`; `t_cost` 3; `parallelism` 4); a hash whose type or `m=…,t=…,p=…` differ, or one it can't read, needs a rehash.
 
+**A stored hash an algorithm claims but can't read is false, never a raise** (#58): `Macaw.Auth.Native.Hasher.Argon2` reads a hash only of argon2's PHC shape, `$argon2(d|i|id)$[v=N$]m=M,t=T,p=P$salt$digest`, the salt (at least 8 bytes) and digest (at least 4) unpadded base64 and the costs within what a hash could be made with (`m` 8 to 4194304 KiB, `t` 1 to 1000, `p` 1 to 255), because argon2_elixir raises on one it can't decode, and a cost past those would have a check allocate without limit. Anything else is false, and `Macaw.Auth.Native.Hasher.verify/3` spends the configured hasher's work, as for a hash no algorithm owns (§3), so a row truncated by a column or imported in another encoding refuses its user rather than failing every attempt. bcrypt_elixir already answers false for a bcrypt hash it can't read.
+
+```test:hasher-unreadable
+ten argon2 hashes argon2_elixir raised on (bad base64, padded or short, parameters out of order, an unknown type, an extra field, an empty salt, m past the bound) are not well formed, false under either configured hasher and one configured verification's work; malformed bcrypt hashes are false; a real hash, and one without a version, are well formed
+```
+
+```test:untrusted-stored-hash
+property: any bytes stored as a local user's hash, bare, after an argon2 or bcrypt prefix, or a real argon2 hash changed or cut short, refuse the sign-in as :invalid_credentials and never raise
+```
+
 ```test:hasher-bcrypt-2y
 a $2y$ hash of "from php" verifies "from php" and not "from php!", by Bcrypt and by Hasher.verify/3, and needs a rehash
 ```
