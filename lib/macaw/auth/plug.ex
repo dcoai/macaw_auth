@@ -186,27 +186,21 @@ defmodule Macaw.Auth.Plug do
   Sends a user with none of `roles` home, with an error flash when the
   pipeline ran `fetch_flash` (without it, home with no message). A
   signed-out visitor is sent to sign in instead, remembering where a `GET`
-  was going, as `require_authenticated/2` does. What a role allows is the
-  app's to decide; this only checks membership.
+  was going, as `require_authenticated/2` does, and a session owing a step to
+  that step's page, as `require_authenticated/2` sends one, so this alone
+  guards a page. What a role allows is the app's to decide; this only checks
+  membership.
   """
-  def require_role(conn, roles) when is_list(roles) do
-    case conn.assigns[:current_user] do
-      nil ->
-        conn |> remember_return() |> redirect(Auth.path(:sign_in))
-
-      user ->
-        if Enum.any?(user.roles, &(&1 in roles)),
-          do: conn,
-          else: refuse(conn)
-    end
-  end
+  def require_role(conn, roles) when is_list(roles),
+    do: admit(conn, fn user -> Enum.any?(user.roles, &(&1 in roles)) end)
 
   @doc """
   Asks the app's authorizer (`Macaw.Auth.authorize/3`) whether the current
   user may do `action`, and refuses as `require_role/2` does: home, with an
   error flash when the pipeline ran `fetch_flash`. A signed-out visitor is
   sent to sign in, as `require_role/2` sends one, remembering where a `GET`
-  was going. With no authorizer configured, every request is refused.
+  was going, and a session owing a step to that step's page. With no
+  authorizer configured, every request is refused.
 
       plug :authorize, :manage
       plug :authorize, {:edit, resource: &MyAppWeb.Posts.post/1}
@@ -219,15 +213,28 @@ defmodule Macaw.Auth.Plug do
 
   def authorize(conn, {action, opts}) when is_atom(action) and is_list(opts) do
     resource = opts |> Keyword.validate!(resource: nil) |> Keyword.fetch!(:resource)
+    admit(conn, &Auth.authorize(&1, action, resource(resource, conn)))
+  end
 
-    case conn.assigns[:current_user] do
-      nil ->
+  # The hooks' order (spec/03 §2): signed in, then no step owed (outside the
+  # step's own pages), then the role or the authorizer, asked only of a
+  # session admitted so far.
+  defp admit(conn, allowed?) do
+    case {conn.assigns[:current_user], conn.assigns[:pending_step]} do
+      {nil, _} ->
         conn |> remember_return() |> redirect(Auth.path(:sign_in))
 
-      user ->
-        if Auth.authorize(user, action, resource(resource, conn)),
-          do: conn,
-          else: refuse(conn)
+      {user, step} ->
+        cond do
+          step != nil and conn.request_path not in Auth.allowed_paths(step) ->
+            redirect(conn, Auth.path(step))
+
+          allowed?.(user) ->
+            conn
+
+          true ->
+            refuse(conn)
+        end
     end
   end
 

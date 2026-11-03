@@ -306,14 +306,25 @@ defmodule Macaw.Auth do
 
   @doc """
   The viewer for a Macaw page: `%{id, username, roles, source}`, or nil when
-  signed out. Identity and access only; display preferences are state,
-  never part of the viewer (macaw_compose spec 01 §2).
+  signed out or when the session still owes a step (its `:current_session`,
+  or the plugs' `:pending_step`, says so): closed, so a page keyed on the
+  viewer alone never admits a password-only session. Identity and access
+  only; display preferences are state, never part of the viewer
+  (macaw_compose spec 01 §2).
   """
   @spec viewer(Plug.Conn.t() | map()) :: map() | nil
   def viewer(%{assigns: assigns}), do: viewer(assigns)
 
-  def viewer(%{current_user: %User{} = u}),
-    do: %{id: u.id, username: u.username, roles: u.roles, source: u.source}
+  def viewer(%{current_user: %User{} = u} = assigns) do
+    if owing?(u, assigns),
+      do: nil,
+      else: %{id: u.id, username: u.username, roles: u.roles, source: u.source}
+  end
 
   def viewer(_), do: nil
+
+  defp owing?(user, %{current_session: %Session{} = session}),
+    do: pending_step(user, session) != nil
+
+  defp owing?(_user, assigns), do: Map.get(assigns, :pending_step) != nil
 end

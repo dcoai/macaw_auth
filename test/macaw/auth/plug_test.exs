@@ -142,6 +142,35 @@ defmodule Macaw.Auth.PlugTest do
     assert get_session(conn, "macaw_auth_return_to") == nil
   end
 
+  @tag verifies: "plug-guards-owing-step"
+  test "require_role and authorize send a session owing a step to it, whatever its roles (#22)" do
+    Application.put_env(:macaw_auth, :authorizer, Macaw.Auth.Test.Authorizer)
+    on_exit(fn -> Application.delete_env(:macaw_auth, :authorizer) end)
+
+    for {attrs, step, page} <- [
+          {%{second_factor: :enrolled}, :second_factor, Auth.path(:second_factor)},
+          {%{must_change_password: true}, :password_change, Auth.path(:password_change)}
+        ] do
+      {owing, _} = Mem.user!(Map.put(attrs, :roles, ["admin"]))
+      conn = signed_in(owing, "/admin")
+      assert conn.assigns.pending_step == step
+
+      for guarded <- [
+            AuthPlug.require_role(conn, ["admin"]),
+            AuthPlug.authorize(conn, :manage)
+          ] do
+        assert guarded.halted and location(guarded) == page
+        assert get_session(guarded, "macaw_auth_return_to") == nil
+      end
+
+      # The step's own page and sign-out stay reachable, and still need the role.
+      on_page = signed_in(owing, page)
+      assert AuthPlug.require_role(on_page, ["admin"]) == on_page
+      refused = AuthPlug.require_role(on_page, ["auditor"])
+      assert refused.halted and location(refused) == "/home"
+    end
+  end
+
   @tag verifies: "plug-require-role-signed-in"
   test "require_role still sends a signed-in user without the role home, remembering nothing" do
     {viewer, _} = Mem.user!(%{roles: ["viewer"]})
@@ -961,7 +990,7 @@ defmodule Macaw.Auth.PlugTest do
     end
 
     @tag verifies: "auth-plug-authorize"
-    test "authorize's options, its resource only when signed in, and a step it leaves alone" do
+    test "authorize's options, its resource only when signed in, and a session owing a step sent to it" do
       Application.put_env(:macaw_auth, :authorizer, Macaw.Auth.Test.Authorizer)
       on_exit(fn -> Application.delete_env(:macaw_auth, :authorizer) end)
       {admin, _} = Mem.user!(%{roles: ["admin"]})
@@ -982,11 +1011,13 @@ defmodule Macaw.Auth.PlugTest do
       conn = signed_in(admin, "/admin")
       assert AuthPlug.authorize(conn, :manage) == conn
 
-      # A session owing a step is neither checked nor sent to it here.
+      # A session owing a step is sent to it, and its resource is never asked (#22).
       {owing, _} = Mem.user!(%{roles: ["admin"], second_factor: :enrolled})
       conn = signed_in(owing, "/admin")
       assert conn.assigns.pending_step == :second_factor
-      assert AuthPlug.authorize(conn, :manage) == conn
+
+      conn = AuthPlug.authorize(conn, {:manage, resource: &__MODULE__.unasked_resource/1})
+      assert conn.halted and location(conn) == Auth.path(:second_factor)
     end
 
     @tag verifies: "auth-plug-redirect-signed-in"

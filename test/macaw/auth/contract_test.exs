@@ -808,6 +808,18 @@ defmodule Macaw.Auth.ContractTest do
 
       assert Auth.viewer(%{current_user: nil}) == nil
       assert Auth.viewer(%{assigns: %{}}) == nil
+
+      # A session owing a step has no viewer, from its session or the plugs' assign (#22).
+      enrolled = %{user | second_factor: :enrolled}
+      owing = session(%{second_factor_passed: false})
+      assert Auth.viewer(%{assigns: %{current_user: enrolled, current_session: owing}}) == nil
+      assert Auth.viewer(%{current_user: user, pending_step: :password_change}) == nil
+
+      assert Auth.viewer(%{
+               current_user: enrolled,
+               current_session: session(%{second_factor_passed: true})
+             }) ==
+               viewer
     end
   end
 

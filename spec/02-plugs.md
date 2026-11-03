@@ -77,7 +77,8 @@ a signed-out GET to /reports?year=2026 remembers "/reports?year=2026"; a signed-
 ## 4. Requiring a role {#auth-plug-require-role}
 
 `Macaw.Auth.Plug.require_role/2` takes a list of role names and passes when **the current user has any of them** (membership only: what a role allows is the app's to decide). Otherwise:
-- **Signed out** (no `:current_user`): a redirect to `path(:sign_in)`, halted, remembering where a `GET` was going (§3.1), as `require_authenticated/2` does, so `require_role/2` alone guards a page. No flash: nothing was refused yet.
+- **Signed out** (no `:current_user`): a redirect to `path(:sign_in)`, halted, remembering where a `GET` was going (§3.1), as `require_authenticated/2` does. No flash: nothing was refused yet.
+- **Signed in, owing a step** (`:pending_step` set): a redirect to the step's page, halted, as `require_authenticated/2` sends one, unless the request is for one of `Macaw.Auth.allowed_paths(step)` (then the role is checked as below). The hooks' order, signed in, then no step owed, then the role (spec/03 §2), is the plugs' too, so `require_role/2` alone guards a page (#22).
 - **Signed in without any of them,** refused: an error flash, `"You are not allowed to do that."`, when the pipeline ran `fetch_flash` (the conn has a `:flash` assign; without it, no message), and **a redirect to `path(:home)`,** halted, remembering nothing. Not a bare 403: the user sees where they are and why, as exio does (macaw_compose#51).
 
 ```test:plug-require-role
@@ -100,6 +101,10 @@ a signed-out POST to /admin through require_role(["admin"]) is halted with 302 t
 a signed-in viewer's GET to /admin through require_role(["admin"]), after fetch_flash, is halted with 302 to home and the error flash, and no return path is remembered
 ```
 
+```test:plug-guards-owing-step
+require_role and authorize send a session owing the second factor or a password change to the step's page, halted, whatever its roles, never asking the resource; on the step's own page the role is still checked
+```
+
 ### 4.1 Authorizing {#auth-plug-authorize}
 
 `Macaw.Auth.Plug.authorize/2` asks the app's authorizer, through `Macaw.Auth.authorize/3` ([01 §9](01-contract.md#auth-authorize)), whether the current user may do an action:
@@ -114,7 +119,7 @@ plug :authorize, {:edit, resource: &MyAppWeb.Posts.post/1}
 - **Signed out** (no `:current_user`): a redirect to `path(:sign_in)`, halted, remembering where a `GET` was going (§3.1), as `require_authenticated/2` and `require_role/2` do.
 - **Refused** (the authorizer's `false`, or no authorizer configured): exactly `require_role/2`'s refusal (§4): the error flash `"You are not allowed to do that."` when the pipeline ran `fetch_flash`, and a redirect to `path(:home)`, halted.
 - **Allowed:** the conn, untouched.
-- It neither checks nor sends a session owing a step, as `require_role/2` doesn't: that is `require_authenticated/2`'s, earlier in the pipeline (§3).
+- **Owing a step:** sent to the step's page, halted, as `require_role/2` sends one (§4), before the resource is asked (#22).
 - **An authorizer that raises** crashes the request.
 
 ```test:plug-authorize-closed

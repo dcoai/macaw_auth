@@ -282,10 +282,10 @@ struct!(Macaw.Auth.User, %{username: "a"}) and struct!(Macaw.Auth.Session, %{id:
 
 ## 8. The viewer {#auth-viewer}
 
-`Macaw.Auth.viewer/1` gives a Macaw page its viewer from the signed-in user: `%{id, username, roles, source}`, or nil when signed out. It takes a conn or socket (anything with `assigns`) or an assigns map, and reads `:current_user`. **Identity and access only:** display preferences are state, never part of the viewer ([macaw_compose 01 §2](https://github.com/dcoai/macaw/blob/main/spec/01-vocabulary.md#vocab-data)), and the session, `display_name` and `extra` stay out.
+`Macaw.Auth.viewer/1` gives a Macaw page its viewer from the signed-in user: `%{id, username, roles, source}`, or nil when signed out. It takes a conn or socket (anything with `assigns`) or an assigns map, and reads `:current_user`. **Identity and access only:** display preferences are state, never part of the viewer ([macaw_compose 01 §2](https://github.com/dcoai/macaw/blob/main/spec/01-vocabulary.md#vocab-data)), and the session, `display_name` and `extra` stay out. **A session owing a step has no viewer** (#22): when the assigns hold its `:current_session` and `pending_step/2` names a step, or the plugs' `:pending_step` is set, it is nil, so a page keyed on the viewer alone never admits a password-only session.
 
 ```test:viewer
-a conn with a signed-in admin gives exactly %{id: id, username: name, roles: ["admin"], source: "local"}; a signed-out conn gives nil
+a conn with a signed-in admin gives exactly %{id: id, username: name, roles: ["admin"], source: "local"}; a signed-out conn gives nil; a session owing a step gives nil, read from its session or from the plugs' :pending_step
 ```
 
 ## 9. Authorization is the app's {#auth-authorize}
