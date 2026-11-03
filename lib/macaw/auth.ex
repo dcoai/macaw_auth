@@ -204,6 +204,16 @@ defmodule Macaw.Auth do
     do: backend().complete_step(session_id, step, opts)
 
   @doc """
+  Changes user `user_id`'s password and revokes their other sessions,
+  keeping the one `except:` names (`Macaw.Auth.Backend.change_password/3`):
+  `:ok` or `{:error, reason}`. The password page calls it through
+  `Macaw.Auth.Plug.change_password/2`, which keeps the current session.
+  """
+  @spec change_password(term(), term(), keyword()) :: :ok | {:error, atom()}
+  def change_password(user_id, password, opts \\ []),
+    do: backend().change_password(user_id, password, opts)
+
+  @doc """
   Checks a second-factor code for session `session_id`'s user; on success
   the session's `:second_factor` step is complete. Options: `:remote_ip`
   (for the throttle), `:now`.

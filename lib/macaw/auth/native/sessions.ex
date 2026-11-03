@@ -144,6 +144,10 @@ defmodule Macaw.Auth.Native.Sessions do
             delete(repo, record, :expired, :idle)
             {:error, :expired}
 
+          aged?(config, record, now) ->
+            delete(repo, record, :expired, :max_age)
+            {:error, :expired}
+
           Keyword.get(opts, :touch, false) and idle >= @touch_every ->
             touch(repo, record, user, now)
 
@@ -152,6 +156,13 @@ defmodule Macaw.Auth.Native.Sessions do
         end
     end
   end
+
+  # `session_max_days` bounds a session's age from its sign-in, however recently it was
+  # used (#31): past it, the session is expired, as an idle one is.
+  defp aged?(%Config{session_max_days: nil}, _record, _now), do: false
+
+  defp aged?(%Config{session_max_days: days}, record, now),
+    do: DateTime.diff(now, record.inserted_at) > days * 86_400
 
   # A row deleted since the look-up (a revocation racing it) updates
   # nothing: the session is revoked, so it is refused as one.
@@ -200,7 +211,7 @@ defmodule Macaw.Auth.Native.Sessions do
   """
   @spec revoke_all(term(), atom(), keyword()) :: :ok
   def revoke_all(user_id, reason, opts) do
-    {user_id, ids} = revoke({:user, user_id}, reason: reason)
+    {user_id, ids} = revoke({:user, user_id}, reason: reason, except: Keyword.get(opts, :except))
 
     if Keyword.get(opts, :announce, true),
       do: Macaw.Auth.announce_revoked(user_id, ids),
@@ -320,9 +331,15 @@ defmodule Macaw.Auth.Native.Sessions do
       remote_ip: r.remote_ip,
       user_agent: r.user_agent,
       second_factor_passed: r.second_factor_passed,
-      completed_steps: steps(r.completed_steps || [])
+      completed_steps: steps(r.completed_steps || []),
+      expires_at: expires_at(Config.get(), r)
     }
   end
+
+  defp expires_at(%Config{session_max_days: nil}, _record), do: nil
+
+  defp expires_at(%Config{session_max_days: days}, record),
+    do: DateTime.add(record.inserted_at, days * 86_400)
 
   # By lookup among the contract's steps: a stored name that isn't one (a
   # row from a later version) is dropped, never made into an atom.

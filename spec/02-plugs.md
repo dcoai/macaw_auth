@@ -222,6 +222,12 @@ a session owing :password_change, after complete_step(conn, :password_change), h
 a session revoked after the request was fetched, after complete_step(conn, :password_change), is halted with 302 to the sign-in path, its session holding no token
 ```
 
+**The password page changes the password through the library** (#31): `Macaw.Auth.Plug.change_password/2` (`conn`, `password`) changes the current user's password **keeping this session and ending every other of theirs** (`Macaw.Auth.change_password/3`, [01 §2.11](01-contract.md#auth-backend-change-password)), then completes `:password_change` and sends the session on as `complete_step/2` does: `{:ok, conn}`. A refusal leaves the conn for the page to render: `{:error, reason, conn}` (`:no_password`, `:password_nul`, `:password_too_long`, `:not_local`, …); with no current session `{:error, :invalid, conn}`; a session revoked meanwhile is logged out (`{:ok, conn}`, halted to the sign-in path). `complete_step/2` remains for a password changed outside the library, on the host's word, which then owns ending the other sessions.
+
+```test:plug-change-password
+a session owing :password_change, after change_password(conn, "a new password"), is redirected home with no pending step; the user's other session is :invalid and the new password signs in; "" is {:error, :no_password, conn}, unhalted; no session is {:error, :invalid, conn}; a session revoked meanwhile is halted to /login
+```
+
 ### 7.3 A user who owes enrollment {#auth-plug-log-in-ticket}
 
 For a user whose `second_factor` is `:required`, `log_in/3` starts **no session** (v0.5.0; before, it started one that owed `:second_factor_enroll`, a path removed with no mode to keep it):
@@ -311,7 +317,11 @@ A host's sign-in form may offer "remember me": **`log_in(conn, user, remember: t
 
 - **Its name** is `Macaw.Auth.Plug.remember_cookie/0`: `config :macaw_auth, remember_cookie: "..."`, default **`"_macaw_auth_remember"`**.
 - **Its value is the session's token, signed** (`put_resp_cookie/4` with `sign: true`, under the endpoint's `secret_key_base`), never the bare token: a forged or altered cookie fails verification and is ignored as absent.
-- **`max_age` is the backend's idle limit,** `Macaw.Auth.session_idle_seconds/1` ([01 §2.8](01-contract.md#auth-backend-idle)): a cookie outliving its session would only carry a dead token.
+- **`max_age` is the backend's idle limit,** `Macaw.Auth.session_idle_seconds/1` ([01 §2.8](01-contract.md#auth-backend-idle)), **and no more than the time left to the session's `expires_at`** when it reports one ([01 §7.2](01-contract.md#auth-session), #31): a cookie outliving its session would only carry a dead token.
+
+  ```test:plug-remember-cookie-bound
+  a remembered session whose expires_at is ten minutes away is restored with a cookie of max_age 590–600; one whose expires_at is past the idle limit, the idle limit
+  ```
 - **`http_only: true`** (no script reads it) and **`same_site: "Lax"`** (not sent on a cross-site sub-request or POST).
 - **`secure`** when the request is https, or the host declares an https public URL (§10.3).
 

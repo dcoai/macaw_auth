@@ -389,12 +389,8 @@ defmodule Macaw.Auth.Native do
     case Hasher.password_fault(config.hasher, password) do
       :ok ->
         %UserRecord{}
-        |> UserRecord.changeset(
-          Map.merge(attrs, %{
-            hashed_password: config.hasher.hash(password),
-            source: local_name(config)
-          })
-        )
+        |> UserRecord.changeset(Map.put(attrs, :source, local_name(config)))
+        |> Ecto.Changeset.put_change(:hashed_password, config.hasher.hash(password))
         |> config.repo.insert()
 
       {:error, fault} ->
@@ -561,6 +557,43 @@ defmodule Macaw.Auth.Native do
          {:ok, record} <- update(record, %{hashed_password: config.hasher.hash(password)}) do
       :ok = Sessions.revoke_all(record.id, :password_changed, opts)
       {:ok, record}
+    end
+  end
+
+  @doc """
+  A user's own password change (`Macaw.Auth.Backend.change_password/3`,
+  #31): as `set_password/3` (local users only, the hasher's rules), and
+  `must_change_password` cleared, but the session `:except` names is kept
+  while every other of theirs is revoked. `:ok`, or `{:error, :not_found |
+  :not_local | :no_password | :password_nul | :password_too_long}`.
+  Options: `:except`, `:announce` (default `true`).
+  """
+  @impl Macaw.Auth.Backend
+  @spec change_password(term(), term(), keyword()) ::
+          :ok
+          | {:error, :not_found | :not_local | :no_password | :password_nul | :password_too_long}
+  def change_password(user_id, password, opts \\ []) do
+    config = Config.get()
+
+    with {:ok, record} <- user_by_id(config, user_id),
+         :ok <- local(config, record),
+         :ok <- if(filled?(password), do: :ok, else: {:error, :no_password}),
+         :ok <- Hasher.password_fault(config.hasher, password),
+         {:ok, record} <-
+           update(record, %{
+             hashed_password: config.hasher.hash(password),
+             must_change_password: false
+           }) do
+      Sessions.revoke_all(record.id, :password_changed, Keyword.take(opts, [:except, :announce]))
+    end
+  end
+
+  defp user_by_id(%Config{repo: repo}, id) do
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         %UserRecord{} = record <- repo.get(UserRecord, id) do
+      {:ok, record}
+    else
+      _none -> {:error, :not_found}
     end
   end
 

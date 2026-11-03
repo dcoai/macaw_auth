@@ -74,14 +74,18 @@ defmodule Macaw.Auth.Native.UserRecord do
 
   def normalize_username(_), do: {:error, :invalid_username}
 
-  @doc "A changeset for a new or changed user; the username is normalized."
+  @doc """
+  A changeset for a new or changed user; the username is normalized. The
+  password hash is never cast (#31): a password changes only through the
+  backend (`create_user/1`, `set_password/3`, `change_password/3`), which
+  revokes the sessions a change must end.
+  """
   @spec changeset(t(), map()) :: Ecto.Changeset.t()
   def changeset(record, attrs) do
     record
     |> cast(attrs, [
       :username,
       :display_name,
-      :hashed_password,
       :source,
       :roles,
       :disabled_at,

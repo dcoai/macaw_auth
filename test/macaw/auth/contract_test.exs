@@ -41,6 +41,10 @@ defmodule Macaw.Auth.ContractTest.Recorder do
   def complete_step(id, step, opts), do: reply({:complete_step, id, step, opts}, :ok)
 
   @impl true
+  def change_password(id, password, opts),
+    do: reply({:change_password, id, password, opts}, {:error, :password_too_long})
+
+  @impl true
   def verify_second_factor(id, code, opts),
     do: reply({:verify_second_factor, id, code, opts}, {:error, :invalid_code})
 
@@ -147,6 +151,15 @@ defmodule Macaw.Auth.ContractTest do
       assert_received {:backend, {:enroll_second_factor, "t", "123456", ^opts}}
     end
 
+    @tag verifies: "facade-change-password"
+    test "change_password passes through to the backend, its answer returned as it is (#31)" do
+      opts = [except: 7, announce: false]
+      assert Auth.change_password(1, "new pw", opts) == {:error, :password_too_long}
+      assert_received {:backend, {:change_password, 1, "new pw", ^opts}}
+      assert Auth.change_password(1, "new pw") == {:error, :password_too_long}
+      assert_received {:backend, {:change_password, 1, "new pw", []}}
+    end
+
     @tag verifies: "auth-contract-facade"
     test "each function calls its callback with its arguments and opts unchanged, and returns its answer" do
       now = ~U[2026-10-01 12:00:00Z]
@@ -177,6 +190,9 @@ defmodule Macaw.Auth.ContractTest do
 
       assert Auth.complete_step(7, :password_change, opts) == :ok
       assert_received {:backend, {:complete_step, 7, :password_change, ^opts}}
+
+      assert Auth.change_password(1, "new pw", opts) == {:error, :password_too_long}
+      assert_received {:backend, {:change_password, 1, "new pw", ^opts}}
 
       assert Auth.verify_second_factor(7, "123456", opts) == {:error, :invalid_code}
       assert_received {:backend, {:verify_second_factor, 7, "123456", ^opts}}
@@ -227,7 +243,7 @@ defmodule Macaw.Auth.ContractTest do
 
   describe "every backend" do
     @tag verifies: "auth-backend"
-    test "thirteen callbacks; :now moves the clock; refusals are values; only a hash of a token is stored" do
+    test "fourteen callbacks; :now moves the clock; refusals are values; only a hash of a token is stored" do
       assert Enum.sort(Backend.behaviour_info(:callbacks)) ==
                Enum.sort(
                  authenticate: 2,
@@ -238,6 +254,7 @@ defmodule Macaw.Auth.ContractTest do
                  list_sessions: 2,
                  revoke_sessions: 2,
                  complete_step: 3,
+                 change_password: 3,
                  verify_second_factor: 3,
                  enrollment_ticket: 2,
                  enrollment: 2,
@@ -772,7 +789,8 @@ defmodule Macaw.Auth.ContractTest do
                  :remote_ip,
                  :user_agent,
                  :second_factor_passed,
-                 :completed_steps
+                 :completed_steps,
+                 :expires_at
                ])
 
       for {backend, fixtures} <- @backends do

@@ -85,6 +85,18 @@ defmodule Macaw.Auth.Backend do
   @callback complete_step(term(), Macaw.Auth.step(), opts()) :: :ok | {:error, :invalid}
 
   @doc """
+  Changes a user's own password (#31): the new one stored as the backend
+  stores passwords, `must_change_password` cleared, and **every other
+  session of the user's revoked** (reason `:password_changed`), keeping
+  only the session `:except` names (the one changing it). Option
+  `:announce` (default `true`) as for revocations. `:ok`, or `{:error,
+  reason}`: `:not_found`, `:not_local` (a password the backend doesn't
+  hold), `:no_password`, `:password_nul`, `:password_too_long`, never a
+  raise.
+  """
+  @callback change_password(term(), term(), opts()) :: :ok | {:error, atom()}
+
+  @doc """
   Checks a second-factor code for the user of a session (a TOTP code or a
   recovery code); on success completes the session's `:second_factor`
   step. A code is accepted once: the same code again is refused. A

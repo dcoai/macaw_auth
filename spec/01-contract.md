@@ -17,6 +17,7 @@ What an app uses, whatever backend is behind it: `Macaw.Auth`, the facade; `Maca
 | `Macaw.Auth.session_idle_seconds/1` | `session_idle_seconds/1` (§2.8) | the idle limit, in seconds |
 | `Macaw.Auth.list_sessions/2` | `list_sessions/2` | the user's sessions, newest first |
 | `Macaw.Auth.complete_step/3` | `complete_step/3` | `:ok` or `{:error, :invalid}` |
+| `Macaw.Auth.change_password/3` | `change_password/3` (§2.11) | `:ok` or `{:error, reason}` |
 | `Macaw.Auth.verify_second_factor/3` | `verify_second_factor/3` | `:ok` or `{:error, reason}` |
 | `Macaw.Auth.enrollment_ticket/2` | `enrollment_ticket/2` (§2.10) | `{:ok, ticket}` or `{:error, reason}` |
 | `Macaw.Auth.enrollment/2` | `enrollment/2` (§2.10) | `{:ok, %{secret, uri}}` or `{:error, :invalid_ticket}` |
@@ -49,7 +50,7 @@ with :backend deleted from the application environment, Macaw.Auth.backend/0 rai
 `Macaw.Auth.Backend` is what a backend implements: who someone is, their sessions, and their second factor (verifying a code, §2.7, and enrolling by ticket, §2.10). Nothing else. Every callback but `check_config!/0` (§2.9) takes `opts`, a keyword list in which **`:now` (a `DateTime`) overrides the clock**, so expiry is testable. A backend **never raises for an ordinary refusal:** it returns an error value; only `check_config!/0` raises, and only for a fault in the backend's configuration, which is a deployment's bug, never a visitor's refusal. And it must:
 - **store no more than a hash of a session token;**
 - **spend the same time refusing an unknown user as a wrong password,** and give both the same refusal;
-- **refuse a disabled user's sessions, and expire idle ones;**
+- **refuse a disabled user's sessions, and expire idle ones,** and any past the `expires_at` it reports (§7.2);
 - **store nothing of an enrollment before it is confirmed** (§2.10).
 
 The conformance kit checks what it can of these ([04](04-conformance.md)).
@@ -145,6 +146,14 @@ The kit checks these for every backend that runs it ([04 §2](04-conformance.md#
 
 ```test:facade-enroll
 the facade passes enrollment_ticket/2, enrollment/2 and enroll_second_factor/3 to the backend with their arguments and opts unchanged, and returns its answers
+```
+
+### 2.11 change_password/3 {#auth-backend-change-password}
+
+`change_password(user_id, password, opts)` is **a user's own password change** (#31): the new password stored as the backend stores passwords, the user's `must_change_password` cleared, and **every other session of the user's revoked** (reason `:password_changed`, announced as revocations are, §6, unless `announce: false`), keeping only the session `:except` names, the one changing it. `:ok`, or `{:error, reason}`, never a raise: `:not_found`, `:not_local` (a password the backend doesn't hold, a directory's), `:no_password` (nil or `""`), and the backend's own rules on what a password may hold (the native backend's `:password_nul`, `:password_too_long`, [08 §1](08-native-hashers.md#auth-hasher-behavior)). Without `:except`, every session of the user's is revoked. **A password changes only through the backend,** so the sessions a change must end always end: the native backend's user changeset never casts the hash ([06 §5](06-native-sources.md#auth-user-record)). The password page reaches it through `Macaw.Auth.Plug.change_password/2` ([02 §7.2](02-plugs.md#auth-plug-complete-step)), which keeps the current session.
+
+```test:facade-change-password
+the facade passes change_password(1, "new pw", opts) to the backend unchanged and returns its answer
 ```
 
 ## 3. Paths {#auth-paths}
@@ -275,6 +284,7 @@ with :pubsub naming a started Phoenix.PubSub, a subscribed process receives the 
 | `user_agent` | the client's user agent | nil |
 | `second_factor_passed` | false between a password and a second factor | true |
 | `completed_steps` | the steps finished (`:password_change`) | `[]` |
+| `expires_at` | when the session ends however it is used: a bound on its age the backend keeps (the native backend's `session_max_days`, [09 §3](09-native-sessions.md#auth-sessions-touch)); `nil` for none. The remember cookie lives no longer ([02 §10.1](02-plugs.md#auth-plug-remember-cookie)) | nil |
 
 ```test:structs-enforce
 struct!(Macaw.Auth.User, %{username: "a"}) and struct!(Macaw.Auth.Session, %{id: 1}) raise ArgumentError (enforced keys); with the required keys alone, every other field has the default the tables give

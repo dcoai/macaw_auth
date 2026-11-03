@@ -53,6 +53,16 @@ a random 32-byte token, "not-a-uuid", nil and an unused UUID are each {:error, :
 
 **A touch racing a revocation is a revoked session.** A session deleted between its look-up and the touch's write (a revocation, a sign-out elsewhere) updates no row: the look-up is then `{:error, :invalid}`, as the session is, never a crash in the request (`Macaw.Auth.Plug.fetch_current_user/2` signs it out).
 
+**An age bound, when set** (#31): with `session_max_days` ([05 §2](05-native-config.md#auth-native-config), default nil: none), a session more than that many days × 86 400 seconds **from its sign-in** (`inserted_at`) is expired and deleted at its next look-up, however recently it was used (event `:expired`, reason `:max_age`): a token in use every day, a stolen one included, still ends. The session reports the bound as `expires_at` (its `inserted_at` plus the days; nil without one), which the remember cookie lives by ([02 §10.1](02-plugs.md#auth-plug-remember-cookie)). Set wrong, it expires sessions early, loudly, never extends one.
+
+```test:sessions-max-age
+with session_idle_days 2 and session_max_days 3, a session made at t0 reports expires_at t0 + 3 days, is valid touched daily through t0 + 3 days and {:error, :expired} one second later, its row deleted and the event :expired / :max_age emitted; unset, expires_at is nil and only idleness ends it
+```
+
+```test:sessions-max-age-config
+session_max_days nil parses (the default), 30 parses; 0, 3651, "30" and 1.5 are {:error, "session_max_days: must be nil or an integer in 1..3650, got …"}
+```
+
 ```test:sessions-idle
 a session made at t0 is valid at t0 + 14 days (touch: false) and {:error, :expired} one second later, its row deleted and the event :expired / :idle emitted; then its token is :invalid
 ```

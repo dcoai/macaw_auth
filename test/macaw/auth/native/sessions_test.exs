@@ -6,7 +6,7 @@ defmodule Macaw.Auth.Native.SessionsTest do
 
   alias Macaw.Auth
   alias Macaw.Auth.Native
-  alias Macaw.Auth.Native.SessionRecord
+  alias Macaw.Auth.Native.{SessionRecord, UserRecord}
   alias Macaw.Auth.Session
 
   @t0 ~U[2026-10-01 12:00:00.000000Z]
@@ -145,6 +145,56 @@ defmodule Macaw.Auth.Native.SessionsTest do
     end
   end
 
+  describe "a user's own password change (#31)" do
+    @tag verifies: "sessions-change-password"
+    test "keeps the session changing it, revokes every other, clears must_change_password" do
+      user = user!(%{must_change_password: true})
+      {:ok, mine, here} = Native.create_session(user, now: @t0)
+      {:ok, theirs, _} = Native.create_session(user, now: @t0)
+      :ok = Auth.subscribe(user.id)
+
+      assert Auth.change_password(user.id, "a new password", except: here.id) == :ok
+
+      assert {:ok, %{must_change_password: false}, %{id: id}} =
+               Native.fetch_session(mine, now: @t0)
+
+      assert id == here.id
+      assert Native.fetch_session(theirs, now: @t0) == {:error, :invalid}
+      assert_received {:sessions_revoked, [_]}
+
+      assert {:ok, _} =
+               Native.authenticate(%{username: user.username, password: "a new password"})
+
+      assert {:error, :invalid_credentials} =
+               Native.authenticate(%{username: user.username, password: "correct horse"})
+
+      # Without :except, every session goes, as set_password's do.
+      assert Native.change_password(user.id, "another one", announce: false) == :ok
+      assert Native.fetch_session(mine, now: @t0) == {:error, :invalid}
+    end
+
+    @tag verifies: "sessions-change-password-refused"
+    test "a refusal is a value, the password and sessions untouched" do
+      user = user!()
+      {:ok, token, _} = Native.create_session(user, now: @t0)
+      hash = Repo.get!(UserRecord, user.id).hashed_password
+
+      for {password, reason} <- [{"", :no_password}, {nil, :no_password}, {"a\0b", :password_nul}] do
+        assert Native.change_password(user.id, password, announce: false) == {:error, reason}
+      end
+
+      for id <- [Ecto.UUID.generate(), "junk", nil] do
+        assert Native.change_password(id, "new", announce: false) == {:error, :not_found}
+      end
+
+      erin = Repo.insert!(%UserRecord{username: "erin", source: "nas"})
+      assert Native.change_password(erin.id, "new", announce: false) == {:error, :not_local}
+
+      assert Repo.get!(UserRecord, user.id).hashed_password == hash
+      assert {:ok, _, _} = Native.fetch_session(token, now: @t0)
+    end
+  end
+
   describe "idle expiry and touch, with an injected clock" do
     @tag verifies: "sessions-idle"
     test "a session idle longer than session_idle_days expires and is deleted" do
@@ -169,6 +219,52 @@ defmodule Macaw.Auth.Native.SessionsTest do
       {:ok, token, _} = Native.create_session(user!(), now: @t0)
       assert {:ok, _, _} = Native.fetch_session(token, now: at(86_400))
       assert Native.fetch_session(token, now: at(86_401)) == {:error, :expired}
+    end
+
+    @tag verifies: "sessions-max-age"
+    test "session_max_days ends a session counted from its sign-in, however often it is used (#31)" do
+      ref = :telemetry_test.attach_event_handlers(self(), [[:macaw_auth, :native, :session]])
+      configure!(session_idle_days: 2, session_max_days: 3)
+      user = user!()
+      {:ok, token, session} = Native.create_session(user, now: @t0)
+      assert session.expires_at == at(3 * 86_400)
+
+      # Used every day, so never idle: still valid to the second of its bound.
+      for day <- 1..3 do
+        assert {:ok, _, %Session{expires_at: ends}} =
+                 Native.fetch_session(token, touch: true, now: at(day * 86_400))
+
+        assert ends == at(3 * 86_400)
+      end
+
+      assert Native.fetch_session(token, touch: true, now: at(3 * 86_400 + 1)) ==
+               {:error, :expired}
+
+      assert Repo.get(SessionRecord, session.id) == nil
+      uid = user.id
+
+      assert_received {[:macaw_auth, :native, :session], ^ref, _,
+                       %{event: :expired, reason: :max_age, user_id: ^uid}}
+
+      # Unset, the default: no bound, only idleness ends a session.
+      configure!()
+      {:ok, token, session} = Native.create_session(user, now: @t0)
+      assert session.expires_at == nil
+      assert {:ok, _, %Session{expires_at: nil}} = Native.fetch_session(token, now: at(@idle))
+    end
+
+    @tag verifies: "sessions-max-age-config"
+    test "session_max_days is nil or 1..3650 days" do
+      assert {:ok, %{session_max_days: nil}} = Macaw.Auth.Native.Config.parse(repo: Repo)
+
+      assert {:ok, %{session_max_days: 30}} =
+               Macaw.Auth.Native.Config.parse(repo: Repo, session_max_days: 30)
+
+      for bad <- [0, 3651, "30", 1.5] do
+        assert Macaw.Auth.Native.Config.parse(repo: Repo, session_max_days: bad) ==
+                 {:error,
+                  "session_max_days: must be nil or an integer in 1..3650, got #{inspect(bad)}"}
+      end
     end
 
     @tag verifies: "sessions-idle-seconds"

@@ -122,7 +122,7 @@ defmodule Macaw.Auth.Plug do
         |> clear_session()
         |> put_session(@session_key, session.id)
         |> put_session(:live_socket_id, Auth.live_socket_id(session.id))
-        |> put_remember_cookie(token)
+        |> put_remember_cookie(token, session)
         |> signed_in(user, session)
 
       {conn, {:error, _}, {:cookie, _token}} ->
@@ -166,7 +166,7 @@ defmodule Macaw.Auth.Plug do
     token = conn.cookies[remember_cookie()]
 
     case is_binary(token) and Auth.fetch(token, touch: false) do
-      {:ok, _user, %{id: id}} when id == session.id -> put_remember_cookie(conn, token)
+      {:ok, _user, %{id: id}} when id == session.id -> put_remember_cookie(conn, token, session)
       _other -> conn
     end
   end
@@ -376,7 +376,7 @@ defmodule Macaw.Auth.Plug do
     |> put_session(@session_key, session.id)
     |> put_session(:live_socket_id, Auth.live_socket_id(session.id))
     |> keep_return(return_to)
-    |> remember(remember, token)
+    |> remember(remember, token, session)
     |> signed_in(user, session)
   end
 
@@ -458,8 +458,8 @@ defmodule Macaw.Auth.Plug do
   defp drop_ticket(conn),
     do: conn |> delete_session(@ticket_key) |> delete_session(@ticket_remember_key)
 
-  defp remember(conn, true, token), do: put_remember_cookie(conn, token)
-  defp remember(conn, false, _token), do: forget(conn)
+  defp remember(conn, true, token, session), do: put_remember_cookie(conn, token, session)
+  defp remember(conn, false, _token, _session), do: forget(conn)
 
   # Deletes the remember cookie only when the browser sent one.
   defp forget(conn) do
@@ -470,18 +470,25 @@ defmodule Macaw.Auth.Plug do
       else: conn
   end
 
-  defp put_remember_cookie(conn, token) do
+  defp put_remember_cookie(conn, token, session) do
     secure = secure?(conn)
     unless secure, do: warn_insecure()
 
     put_resp_cookie(conn, remember_cookie(), token,
       sign: true,
-      max_age: Auth.session_idle_seconds(),
+      max_age: max_age(session, DateTime.utc_now()),
       http_only: true,
       same_site: "Lax",
       secure: secure
     )
   end
+
+  # The cookie lives as long as the session may: its idle limit, and no longer than the
+  # bound on its age the backend reports (`expires_at`, #31).
+  defp max_age(%{expires_at: %DateTime{} = ends}, now),
+    do: min(Auth.session_idle_seconds(), max(DateTime.diff(ends, now), 0))
+
+  defp max_age(_session, _now), do: Auth.session_idle_seconds()
 
   # A bearer cookie set without `secure`: a plain request with no declared
   # https public URL, which behind a TLS proxy is almost always a missing
@@ -560,6 +567,41 @@ defmodule Macaw.Auth.Plug do
     case Auth.complete_step(conn.assigns.current_session.id, step) do
       :ok -> stepped(conn)
       {:error, _} -> sign_out(conn)
+    end
+  end
+
+  @doc """
+  Changes the current user's password, keeping this session and ending
+  every other of theirs (`Macaw.Auth.change_password/3`), and completes
+  the session's `:password_change` step: `{:ok, conn}` sent on, to the next
+  step or where it was going. A refusal leaves the conn for the page to
+  render the reason: `{:error, reason, conn}` (`:no_password`,
+  `:password_nul`, `:password_too_long`, `:not_local`, …), and with no
+  current session `{:error, :invalid, conn}`. A session revoked meanwhile
+  is logged out.
+
+      def update(conn, %{"password" => password}) do
+        case Macaw.Auth.Plug.change_password(conn, password) do
+          {:ok, conn} -> conn
+          {:error, reason, conn} -> render(conn, :edit, error: reason)
+        end
+      end
+  """
+  @spec change_password(Plug.Conn.t(), term()) ::
+          {:ok, Plug.Conn.t()} | {:error, atom(), Plug.Conn.t()}
+  def change_password(conn, password) do
+    case conn.assigns[:current_session] do
+      nil ->
+        {:error, :invalid, conn}
+
+      session ->
+        with :ok <- Auth.change_password(session.user_id, password, except: session.id),
+             :ok <- Auth.complete_step(session.id, :password_change) do
+          {:ok, stepped(conn)}
+        else
+          {:error, :invalid} -> {:ok, sign_out(conn)}
+          {:error, reason} -> {:error, reason, conn}
+        end
     end
   end
 

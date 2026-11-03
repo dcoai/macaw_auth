@@ -107,6 +107,16 @@ defmodule Macaw.Auth.Test.MemoryBackend do
     :ok
   end
 
+  @doc """
+  Gives session `id` the bound on its age `at`, as a backend with one
+  reports it (`expires_at`, #31): what the remember cookie lives by.
+  """
+  def expire_at!(id, at) do
+    {h, s} = Enum.find(:ets.tab2list(@sessions), fn {_, s} -> s.id == id end)
+    :ets.insert(@sessions, {h, %{s | expires_at: at}})
+    :ok
+  end
+
   @impl Macaw.Auth.Conformance.Fixtures
   def stored_session_values,
     do: for({hash, _session} <- :ets.tab2list(@sessions), do: hash)
@@ -259,6 +269,29 @@ defmodule Macaw.Auth.Test.MemoryBackend do
 
       nil ->
         {:error, :invalid}
+    end
+  end
+
+  @impl Macaw.Auth.Backend
+  def change_password(user_id, password, opts) do
+    case Enum.find(:ets.tab2list(@users), fn {_, u, _} -> u.id == user_id end) do
+      nil ->
+        {:error, :not_found}
+
+      _found when not is_binary(password) or password == "" ->
+        {:error, :no_password}
+
+      {name, user, _hash} ->
+        :ets.insert(
+          @users,
+          {name, %{user | must_change_password: false}, :crypto.hash(:sha256, password)}
+        )
+
+        {_, ids} = revoke_sessions({:user, user_id}, except: Keyword.get(opts, :except))
+
+        if Keyword.get(opts, :announce, true),
+          do: Macaw.Auth.announce_revoked(user_id, ids),
+          else: :ok
     end
   end
 

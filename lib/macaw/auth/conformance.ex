@@ -62,7 +62,8 @@ defmodule Macaw.Auth.Conformance do
 
     @doc """
     Makes a user; `attrs` may set `:second_factor` (`:none | :enrolled |
-    :required`). Returns the user and credentials that sign it in.
+    :required`) and `:must_change_password`. Returns the user and
+    credentials that sign it in.
     """
     @callback user!(map()) :: {Macaw.Auth.User.t(), map()}
 
@@ -222,6 +223,24 @@ defmodule Macaw.Auth.Conformance do
           assert Auth.fetch(gone2) == {:error, :invalid}
           assert_receive {:sessions_revoked, ids}
           assert length(ids) == 2
+        end
+
+        test "a password change keeps the caller's session and ends the others" do
+          {user, %{password: old}} = @fixtures.user!(%{must_change_password: true})
+          {:ok, mine, here} = Auth.create_session(user)
+          {:ok, theirs, _} = Auth.create_session(user)
+          :ok = Auth.subscribe(user.id)
+          new = "a new password, changed"
+
+          assert Auth.change_password(user.id, new, except: here.id) == :ok
+          assert {:ok, %{must_change_password: false}, %{id: id}} = Auth.fetch(mine)
+          assert id == here.id
+          assert Auth.fetch(theirs) == {:error, :invalid}
+          assert_receive {:sessions_revoked, [_]}
+
+          assert {:ok, _} = Auth.authenticate(%{username: user.username, password: new})
+          assert {:error, _} = Auth.authenticate(%{username: user.username, password: old})
+          assert Auth.change_password(user.id, "", except: here.id) == {:error, :no_password}
         end
 
         test "revoking nothing tells nobody" do

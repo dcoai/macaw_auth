@@ -14,7 +14,7 @@ defmodule Macaw.Auth.PendingConformanceTest do
   end
 
   @tag verifies: "kit-pending"
-  test "the nine second-factor tests and the throttle's are skipped with their reasons, and the other nineteen run" do
+  test "the nine second-factor tests and the throttle's are skipped with their reasons, and the other twenty run" do
     {skipped, run} = Enum.split_with(kit_tests(), & &1.tags[:skip])
 
     {second_factor, throttle} =
@@ -26,7 +26,7 @@ defmodule Macaw.Auth.PendingConformanceTest do
     assert [%{tags: %{skip: "pending (throttle): the in-memory backend has no throttle"}}] =
              throttle
 
-    assert length(run) == 19
+    assert length(run) == 20
   end
 
   @tag verifies: "auth-kit-pending"

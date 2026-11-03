@@ -18,14 +18,14 @@ defmodule Macaw.Auth.MemoryBackendConformanceTest do
   end
 
   @tag verifies: "kit-memory"
-  test "the kit's twenty-nine tests run against the in-memory backend, the throttle's skipped as pending" do
-    assert length(kit_tests()) == 29
+  test "the kit's thirty tests run against the in-memory backend, the throttle's skipped as pending" do
+    assert length(kit_tests()) == 30
     {skipped, _run} = Enum.split_with(kit_tests(), & &1.tags[:skip])
     assert [%{tags: %{describe: "conformance: throttle"}}] = skipped
   end
 
   @tag verifies: "auth-kit-checks"
-  test "the checks are twenty-nine, in six groups, as the spec lists them" do
+  test "the checks are thirty, in six groups, as the spec lists them" do
     groups =
       kit_tests()
       |> Enum.group_by(
@@ -50,6 +50,7 @@ defmodule Macaw.Auth.MemoryBackendConformanceTest do
                  "no session token is stored as it is",
                  "revoking a session ends it and tells subscribed processes",
                  "revoking all but one keeps that one",
+                 "a password change keeps the caller's session and ends the others",
                  "revoking nothing tells nobody",
                  "an idle session expires, and a re-check never extends one",
                  "the backend reports the idle limit it expires sessions by",

@@ -225,6 +225,32 @@ defmodule Macaw.Auth.PlugTest do
     assert {:ok, _, %{second_factor_passed: false}} = Auth.fetch(token)
   end
 
+  @tag verifies: "plug-change-password"
+  test "change_password keeps this session, ends the others, completes the step and continues (#31)" do
+    {user, _} = Mem.user!(%{must_change_password: true})
+    {:ok, mine, _} = Auth.create_session(user)
+    {:ok, theirs, _} = Auth.create_session(user)
+    conn = request("/password", %{AuthPlug.session_key() => id_of(mine)})
+
+    assert {:ok, conn} = AuthPlug.change_password(conn, "a new password")
+    assert location(conn) == "/home"
+    assert conn.assigns.pending_step == nil
+    assert {:ok, %{must_change_password: false}, _} = Auth.fetch(mine)
+    assert Auth.fetch(theirs) == {:error, :invalid}
+
+    assert {:ok, _} = Auth.authenticate(%{username: user.username, password: "a new password"})
+
+    # A refusal leaves the conn for the page; no session, :invalid.
+    conn = request("/password", %{AuthPlug.session_key() => id_of(mine)})
+    assert {:error, :no_password, %Plug.Conn{halted: false}} = AuthPlug.change_password(conn, "")
+    assert {:error, :invalid, _} = AuthPlug.change_password(request("/password"), "pw")
+
+    # A session revoked meanwhile is logged out.
+    :ok = Auth.revoke(id_of(mine))
+    assert {:ok, out} = AuthPlug.change_password(conn, "yet another")
+    assert out.halted and location(out) == "/login"
+  end
+
   @tag verifies: "plug-complete-step-revoked"
   test "complete_step of a session revoked meanwhile logs out" do
     {user, _} = Mem.user!(%{must_change_password: true})
@@ -445,6 +471,26 @@ defmodule Macaw.Auth.PlugTest do
       none = request("/second-factor/enroll")
       assert {:error, :invalid_ticket, ^none} = AuthPlug.enroll_second_factor(none, "000000")
       assert Auth.list_sessions(user.id) == []
+    end
+  end
+
+  describe "the remember cookie's bound (#31)" do
+    @tag verifies: "plug-remember-cookie-bound"
+    test "lives no longer than the session's expires_at, and the idle limit without one" do
+      {user, _} = Mem.user!(%{})
+      signed_in = request("/login") |> AuthPlug.log_in(user, remember: true)
+      id = get_session(signed_in, AuthPlug.session_key())
+
+      # The bound ten minutes away: the cookie is restored for no more than that.
+      :ok = Mem.expire_at!(id, DateTime.add(DateTime.utc_now(), 600))
+      restored = next_request(signed_in, "/reports")
+      assert restored.resp_cookies[@remember].max_age in 590..600
+
+      # A bound past the idle limit: the idle limit.
+      :ok = Mem.expire_at!(id, DateTime.add(DateTime.utc_now(), 10 * Mem.idle_seconds()))
+
+      assert next_request(signed_in, "/reports").resp_cookies[@remember].max_age ==
+               Mem.idle_seconds()
     end
   end
 

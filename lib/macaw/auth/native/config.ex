@@ -22,6 +22,9 @@ defmodule Macaw.Auth.Native.Config do
     the `source` of the rows it provisions.
   - `session_idle_days`: how long a session may go unused before it
     expires (`Macaw.Auth.Native.Sessions`), 1–3650; default 14.
+  - `session_max_days`: how old a session may grow, however often it is
+    used, 1–3650; default `nil`, no bound (#31). It ends a session counted
+    from its sign-in, so a token in use every day still expires.
   - `totp_issuer`: the name an authenticator app shows for this site's
     codes (`Macaw.Auth.Native.Totp`); default `"Macaw"`.
   - `totp_required`: whether policy requires a second factor: `false`
@@ -52,6 +55,7 @@ defmodule Macaw.Auth.Native.Config do
     :hasher,
     :sources,
     :sealing_key,
+    :session_max_days,
     session_idle_days: 14,
     totp_issuer: "Macaw",
     totp_required: false
@@ -62,12 +66,22 @@ defmodule Macaw.Auth.Native.Config do
           hasher: module(),
           sources: [Source.t()],
           session_idle_days: pos_integer(),
+          session_max_days: pos_integer() | nil,
           totp_issuer: String.t(),
           totp_required: boolean() | [String.t()],
           sealing_key: Seal.key_source()
         }
 
-  @keys [:repo, :hasher, :sources, :session_idle_days, :totp_issuer, :totp_required, :sealing_key]
+  @keys [
+    :repo,
+    :hasher,
+    :sources,
+    :session_idle_days,
+    :session_max_days,
+    :totp_issuer,
+    :totp_required,
+    :sealing_key
+  ]
   @types %{password: Source.Password, ldap: Source.Ldap}
 
   defmodule Error do
@@ -93,6 +107,7 @@ defmodule Macaw.Auth.Native.Config do
              Keyword.merge(opts, repo: repo, hasher: hasher)
            ),
          {:ok, idle_days} <- idle_days(Map.get(config, :session_idle_days, 14)),
+         {:ok, max_days} <- max_days(Map.get(config, :session_max_days)),
          {:ok, issuer} <- issuer(Map.get(config, :totp_issuer, "Macaw")),
          {:ok, required} <- required(Map.get(config, :totp_required, false)),
          {:ok, sealing_key} <- sealing_key(Map.get(config, :sealing_key)),
@@ -103,6 +118,7 @@ defmodule Macaw.Auth.Native.Config do
          hasher: hasher,
          sources: sources,
          session_idle_days: idle_days,
+         session_max_days: max_days,
          totp_issuer: issuer,
          totp_required: required,
          sealing_key: sealing_key
@@ -159,6 +175,12 @@ defmodule Macaw.Auth.Native.Config do
       {:error,
        "sealing_key: must be a binary of at least #{Seal.min_bytes()} bytes, " <>
          "or {module, function, args} returning one"}
+
+  defp max_days(nil), do: {:ok, nil}
+  defp max_days(days) when is_integer(days) and days in 1..3650, do: {:ok, days}
+
+  defp max_days(other),
+    do: {:error, "session_max_days: must be nil or an integer in 1..3650, got #{inspect(other)}"}
 
   defp idle_days(days) when is_integer(days) and days in 1..3650, do: {:ok, days}
 

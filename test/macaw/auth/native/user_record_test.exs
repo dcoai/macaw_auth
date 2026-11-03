@@ -28,6 +28,7 @@ defmodule Macaw.Auth.Native.UserRecordTest do
       changeset =
         UserRecord.changeset(%UserRecord{}, %{
           username: " Ada ",
+          hashed_password: "$2b$04$a hash a host wrote itself",
           totp_secret_sealed: "sealed",
           totp_enabled_at: DateTime.utc_now(),
           totp_last_step: 7
@@ -44,7 +45,8 @@ defmodule Macaw.Auth.Native.UserRecordTest do
                disabled_at: nil,
                must_change_password: false,
                extra: %{},
-               # The second factor's columns are never cast.
+               # Neither the hash (#31: a password changes only through the backend,
+               # which ends the sessions it must) nor the second factor's columns are cast.
                totp_secret_sealed: nil,
                totp_enabled_at: nil,
                totp_last_step: nil
