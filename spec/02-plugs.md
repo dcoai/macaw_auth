@@ -6,8 +6,11 @@
 import Macaw.Auth.Plug
 
 pipeline :browser do
+  plug :accepts, ["html"]
   plug :fetch_session
   plug :fetch_flash
+  plug :protect_from_forgery
+  plug :put_secure_browser_headers
   plug Macaw.Plug.ClientIp, trusted_proxies: [...]
   plug :fetch_current_user
 end
@@ -20,6 +23,7 @@ end
 - **`fetch_session` comes first:** the signed-in session's id is kept in the session.
 - **`Macaw.Plug.ClientIp` runs before these,** so a session records, and the throttle counts, the client's address, not a proxy's ([macaw_plug 01 §4](https://github.com/dcoai/macaw_plug/blob/main/spec/01-client-ip.md#plug-client-ip-call)).
 - **`fetch_flash` runs before `require_role/2` and `authorize/2`,** or their refusal goes home without saying why (§4).
+- **Forgery protection is the pipeline's** (#29): `log_in/3`, `log_out/1`, `verify_second_factor/2`, `enroll_second_factor/2` and `complete_step/2` change who is signed in, so a host reaches them only by a state-changing method (`post`, `delete`) behind `protect_from_forgery`; without it a forged sign-in (into the attacker's account) or sign-out is one cross-site request away. `log_out/1` refuses a `GET` itself (§7).
 
 ## 1. The session keys {#auth-plug-keys}
 
@@ -182,6 +186,12 @@ log_in renews the session (plug_session_info :renew), stores a session id that M
 
 ```test:plug-live-socket-id
 log_in puts "live_socket_id" = "macaw_auth_sessions:<the new session's id>" in the session (readable as :live_socket_id and "live_socket_id")
+```
+
+**`log_out/1` refuses a `GET` or `HEAD`** (#29): 405, `allow: POST, DELETE`, halted, signing nobody out, so a link or an image on another site can't sign a visitor out. A step on a session revoked meanwhile still signs out, whatever the method.
+
+```test:plug-log-out-method
+log_out of a GET or a HEAD answers 405 with allow "POST, DELETE", halted, and the session still resolves; of a POST it revokes and goes to sign in
 ```
 
 ```test:plug-log-out-cookie
@@ -362,6 +372,12 @@ The remember cookie is **`secure: true` when `conn.scheme == :https`, or when th
 **Its policy surface.** Who decides: the host, by stating where it is served. Wrong-closed, a host that declares https while it truly serves plain http end to end: the browser refuses a `secure` cookie from an http page, so remember-me fails where anyone tries it: after the browser restarts, the visitor is signed out. It fails closed and loudly enough to notice, never by leaking the cookie over plain http. Wrong-open is impossible: no value removes `secure` from an https request.
 
 **The session cookie is the host's,** set by its endpoint's `Plug.Session` options, not by this library, and this setting doesn't change it. A host served over https sets `secure: true` there too, as phx.gen.auth's hosts do; the library's own cookie never depends on it. The remember cookie is the only cookie the library sets.
+
+**A cookie set without `secure` is warned of,** once per node (`Logger.warning`, #29): a plain request with no https `public_url`, which behind a TLS proxy is almost always a public URL not declared. It never fails the request.
+
+```test:plug-remember-insecure-warning
+log_in(remember: true) over http with no public_url logs the warning that the remember cookie is set without secure, once however many sign-ins follow
+```
 
 ```test:plug-remember-secure
 log_in(remember: true) of a request whose scheme is :https sets the cookie with secure true; over :http with no public_url, secure false

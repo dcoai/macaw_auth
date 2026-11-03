@@ -5,11 +5,21 @@ defmodule Macaw.Auth.Plug do
       import Macaw.Auth.Plug
 
       pipeline :browser do
+        plug :accepts, ["html"]
         plug :fetch_session
         plug :fetch_flash
+        plug :protect_from_forgery
+        plug :put_secure_browser_headers
         plug Macaw.Plug.ClientIp, trusted_proxies: [...]
         plug :fetch_current_user
       end
+
+  **Forgery protection is the pipeline's** (#29): `log_in/3`, `log_out/1`,
+  `verify_second_factor/2`, `enroll_second_factor/2` and `complete_step/2`
+  change who is signed in, so reach them only by a state-changing method
+  (`post`, `delete`) behind `protect_from_forgery`; a forged sign-in or
+  sign-out is otherwise one cross-site request away. `log_out/1` refuses a
+  `GET`.
 
       pipeline :signed_in do
         plug :require_authenticated
@@ -68,6 +78,8 @@ defmodule Macaw.Auth.Plug do
   """
 
   import Plug.Conn
+
+  require Logger
 
   alias Macaw.Auth
 
@@ -459,13 +471,31 @@ defmodule Macaw.Auth.Plug do
   end
 
   defp put_remember_cookie(conn, token) do
+    secure = secure?(conn)
+    unless secure, do: warn_insecure()
+
     put_resp_cookie(conn, remember_cookie(), token,
       sign: true,
       max_age: Auth.session_idle_seconds(),
       http_only: true,
       same_site: "Lax",
-      secure: secure?(conn)
+      secure: secure
     )
+  end
+
+  # A bearer cookie set without `secure`: a plain request with no declared
+  # https public URL, which behind a TLS proxy is almost always a missing
+  # `public_url`. Said once per node, never per request (#29).
+  defp warn_insecure do
+    unless :persistent_term.get({__MODULE__, :warned_insecure}, false) do
+      :persistent_term.put({__MODULE__, :warned_insecure}, true)
+
+      Logger.warning(
+        "macaw_auth: the remember cookie is set without `secure` (a plain http request, " <>
+          "no https `config :macaw_auth, public_url:`); behind a TLS proxy, declare the " <>
+          "public URL so the cookie is never sent in the clear"
+      )
+    end
   end
 
   defp delete_remember_cookie(conn) do
@@ -529,7 +559,7 @@ defmodule Macaw.Auth.Plug do
   def complete_step(conn, :password_change = step) do
     case Auth.complete_step(conn.assigns.current_session.id, step) do
       :ok -> stepped(conn)
-      {:error, _} -> log_out(conn)
+      {:error, _} -> sign_out(conn)
     end
   end
 
@@ -545,7 +575,7 @@ defmodule Macaw.Auth.Plug do
       |> assign(:pending_step, Auth.pending_step(user, session))
       |> continue()
     else
-      {:error, _} -> log_out(conn)
+      {:error, _} -> sign_out(conn)
     end
   end
 
@@ -585,8 +615,24 @@ defmodule Macaw.Auth.Plug do
   Revokes the session (telling its open pages, and with `:endpoint`
   disconnecting its LiveView sockets), renews the session, deletes the
   remember cookie, and goes to sign in.
+
+  **Only by a state-changing method:** a `GET` (or `HEAD`) is answered 405,
+  `allow: POST, DELETE`, halted, signing nobody out, so a link or an image
+  on another site can't sign a visitor out (#29). Route it as
+  `delete "/logout", …` behind `protect_from_forgery`.
   """
-  def log_out(conn) do
+  def log_out(%Plug.Conn{method: method} = conn) when method in ["GET", "HEAD"] do
+    conn
+    |> put_resp_header("allow", "POST, DELETE")
+    |> send_resp(405, "")
+    |> halt()
+  end
+
+  def log_out(conn), do: sign_out(conn)
+
+  # What signing out does, whatever the request's method: a step on a session
+  # revoked meanwhile signs out too.
+  defp sign_out(conn) do
     if session = conn.assigns[:current_session], do: Auth.revoke(session.id)
 
     conn

@@ -298,13 +298,49 @@ defmodule Macaw.Auth.PlugTest do
     assert {:error, :invalid, _} = AuthPlug.verify_second_factor(request("/login/totp"), "1")
   end
 
+  @tag verifies: "plug-log-out-method"
+  test "log_out refuses a GET or HEAD: 405, allow POST, DELETE, halted, nobody signed out (#29)" do
+    {user, _} = Mem.user!(%{})
+    {:ok, token, _session} = Auth.create_session(user)
+
+    for method <- [:get, :head] do
+      conn =
+        request("/logout", %{AuthPlug.session_key() => id_of(token)}, method)
+        |> AuthPlug.log_out()
+
+      assert conn.halted and conn.status == 405
+      assert get_resp_header(conn, "allow") == ["POST, DELETE"]
+      assert {:ok, _, _} = Auth.fetch(token)
+    end
+
+    conn =
+      request("/logout", %{AuthPlug.session_key() => id_of(token)}, :post) |> AuthPlug.log_out()
+
+    assert conn.status == 302 and Auth.fetch(token) == {:error, :invalid}
+  end
+
+  @tag verifies: "plug-remember-insecure-warning"
+  test "a remember cookie set without secure is warned of, once per node (#29)" do
+    :persistent_term.erase({AuthPlug, :warned_insecure})
+    {user, _} = Mem.user!(%{})
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        request("/login") |> AuthPlug.log_in(user, remember: true)
+        request("/login") |> AuthPlug.log_in(user, remember: true)
+      end)
+
+    assert length(String.split(log, "the remember cookie is set without `secure`")) == 2
+  end
+
   @tag verifies: "plug-log-out"
   test "log_out revokes the session and tells its open pages" do
     {user, _} = Mem.user!(%{})
     {:ok, token, session} = Auth.create_session(user)
     :ok = Auth.subscribe(user.id)
 
-    conn = request("/logout", %{AuthPlug.session_key() => id_of(token)}) |> AuthPlug.log_out()
+    conn =
+      request("/logout", %{AuthPlug.session_key() => id_of(token)}, :delete) |> AuthPlug.log_out()
 
     assert conn.status == 302 and location(conn) == "/login"
     assert Auth.fetch(token) == {:error, :invalid}
@@ -637,7 +673,9 @@ defmodule Macaw.Auth.PlugTest do
       {user, _} = Mem.user!(%{})
       signed_in = request("/login") |> AuthPlug.log_in(user, remember: true)
 
-      conn = next_request(signed_in, "/logout") |> AuthPlug.log_out()
+      conn =
+        next_request(signed_in, "/logout") |> Map.put(:method, "DELETE") |> AuthPlug.log_out()
+
       assert conn.resp_cookies[@remember].max_age == 0
 
       assert Auth.fetch_by_id(get_session(signed_in, AuthPlug.session_key())) ==
@@ -1124,7 +1162,7 @@ defmodule Macaw.Auth.PlugTest do
       {:ok, token, _} = Auth.create_session(user)
 
       conn =
-        request("/logout", %{AuthPlug.session_key() => id_of(token), "other" => 1})
+        request("/logout", %{AuthPlug.session_key() => id_of(token), "other" => 1}, :delete)
         |> AuthPlug.log_out()
 
       assert conn.private[:plug_session_info] == :renew
@@ -1134,7 +1172,7 @@ defmodule Macaw.Auth.PlugTest do
       # No remember cookie was sent, so none is deleted.
       refute Map.has_key?(conn.resp_cookies, @remember)
 
-      signed_out = request("/logout") |> AuthPlug.log_out()
+      signed_out = request("/logout", %{}, :delete) |> AuthPlug.log_out()
       assert signed_out.halted
       assert location(signed_out) == "/login"
     end
@@ -1227,7 +1265,7 @@ defmodule Macaw.Auth.PlugTest do
             request("/admin", signed) |> AuthPlug.require_role(["admin"]),
             request("/login", signed) |> AuthPlug.redirect_if_signed_in([]),
             request("/login", signed) |> AuthPlug.continue(),
-            request("/logout", signed) |> AuthPlug.log_out()
+            request("/logout", signed, :delete) |> AuthPlug.log_out()
           ] do
         assert conn.halted and conn.status == 302
         assert AuthPlug.site_path?(location(conn))
