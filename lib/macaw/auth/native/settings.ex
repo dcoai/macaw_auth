@@ -32,7 +32,14 @@ defmodule Macaw.Auth.Native.Settings do
     end
   end
 
-  defp type(config), do: config |> Map.get(:type) |> to_string()
+  # Words for the message, whatever the setting holds: a name as written, else its
+  # inspection, never a raise on a value the host mistyped (#55).
+  defp type(config) do
+    case Map.get(config, :type) do
+      type when is_atom(type) or is_binary(type) -> to_string(type)
+      other -> inspect(other)
+    end
+  end
 
   @doc "`:ok`, or the first key that isn't one of `known`."
   def known_keys(config, known, name) do

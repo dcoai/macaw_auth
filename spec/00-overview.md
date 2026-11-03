@@ -69,7 +69,35 @@ Every setting that grants trust or loosens a policy defaults to granting nothing
 - **with no authorizer configured, nothing is authorized:** `Macaw.Auth.authorize/3` is false, and the plug and the hook refuse ([01 §9](01-contract.md#auth-authorize));
 - **the remember cookie is `secure` under https,** with no setting to turn it off; a declared https public URL can only add `secure` to a plain request, never remove it; and the cookie is set only when a sign-in asks for it ([02 §10](02-plugs.md#auth-plug-remember)).
 
-## 6. Known gaps {#auth-gaps}
+## 6. Errors are values {#auth-errors-values}
+
+**A failure is answered as a value** (#21): every public function that can fail on its input (a request, a setting, a configuration, a directory's answer) answers `{:ok, value}`, `:ok` or `{:error, reason}`, so a caller decides what a failure means and a request never crashes because a viewer, a host or a directory sent something wrong.
+- **A function raises only as the `!` twin of a value-answering one of the same name** (`Macaw.Auth.path!/1` beside `path/1`, `Macaw.Auth.Native.Config.load!/0` beside `load/0`, `Macaw.Auth.Native.Seal.key!/1` beside `key/1`, `Macaw.Auth.Plug.public_scheme!/0` beside `public_scheme/0`), so a caller who wants the raise asks for it by name. The contract's `check_config!/0` ([01 §2.9](01-contract.md#auth-backend-check-config)) is such a twin by contract.
+- **Nothing raises, throws or exits on input a viewer, a host's settings or a directory controls,** an implicit raise included (`Map.fetch!/2`, `hd/1`, a failed match, a `FunctionClauseError`). A fault of the library's own configuration met on a request is loud, logged as an error, and still a value: the second factor's `:second_factor_unavailable` ([11 §4](11-native-totp.md#auth-totp-seal)).
+- **What a caller's code passes** (a plug's or a hook's options, a step atom, the kit's fixtures) may be refused by a raise: that is the caller's bug, surfaced where it is written. A Mix task fails as Mix tasks do (`Mix.raise/1`, an exit status), its logic beneath answering values.
+- **Readers of untrusted input are proven by properties,** over generated malformed input and about 40 seeds:
+
+```test:untrusted-sign-in
+over any credentials (any term, maps of junk username and password, non-maps among them), Native.authenticate/2 and Macaw.Auth.authenticate/1 answer {:error, _}
+```
+
+```test:untrusted-session
+over any term, Macaw.Auth.fetch/1 and fetch_by_id/1, the native fetches by token and by id and a revocation answer a value, and verify_second_factor with that term as the code or as the session id answers a value
+```
+
+```test:untrusted-request
+over any Plug session value and any remember cookie, fetch_current_user signs the request out (current_user nil), never a raise
+```
+
+```test:untrusted-config
+over keyword lists and maps of the configuration's keys with junk values, Config.parse/2 answers {:ok, _} or {:error, message}
+```
+
+```test:untrusted-ldap
+over maps of an LDAP source's keys with junk values, Ldap.parse/2 answers a value; for any username, Filter.build/2 answers {:ok, filter}, and dn_value/filter_value round-trip through their unescapes
+```
+
+## 7. Known gaps {#auth-gaps}
 
 <!-- surfex: class orientation -->
 

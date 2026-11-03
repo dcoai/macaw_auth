@@ -89,12 +89,12 @@ defmodule Macaw.Auth.Native do
   user_id: id | nil}`; never the username or password.
   """
   @impl Macaw.Auth.Backend
-  @spec authenticate(map(), keyword()) ::
+  @spec authenticate(term(), keyword()) ::
           {:ok, User.t()} | {:error, :invalid_credentials | :disabled | :throttled}
   def authenticate(credentials, opts \\ []) do
     config = Config.get()
-    username = text(credentials[:username])
-    password = text(credentials[:password])
+    username = text(field(credentials, :username))
+    password = text(field(credentials, :password))
     key = Throttle.user_key(username)
     ip = address(Keyword.get(opts, :remote_ip))
     now = clock(opts)
@@ -133,6 +133,19 @@ defmodule Macaw.Auth.Native do
     config.hasher.no_user_verify()
     :ok
   end
+
+  # Credentials are what a request sent: a map, a keyword list, or anything else, which
+  # holds no username or password and is refused as such, never a raise (#55).
+  defp field(credentials, key) when is_map(credentials), do: Map.get(credentials, key)
+
+  defp field(credentials, key) when is_list(credentials) do
+    case List.keyfind(credentials, key, 0) do
+      {^key, value} -> value
+      nil -> nil
+    end
+  end
+
+  defp field(_credentials, _key), do: nil
 
   defp text(value) when is_binary(value), do: value
   defp text(_), do: ""
