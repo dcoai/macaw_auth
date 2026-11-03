@@ -15,7 +15,7 @@ Failures are counted per key. A key is a term; its columns in the table are an e
   - **`:invalid`** for anything that can't be a username: one shared key (it can never sign in, so nobody is slowed by sharing it).
 
   It slows guessing one account from many addresses;
-- **the address,** `{:ip, address}`: the `:remote_ip` the caller passed, as a string ([02 §5](02-plugs.md#auth-plug-authenticate)). It slows one address trying many accounts;
+- **the address,** `{:ip, address}`: the `:remote_ip` the caller passed ([02 §5](02-plugs.md#auth-plug-authenticate)), **parsed and written back by OTP** (`Macaw.Auth.Native.Address`, #32), so one address has one spelling (`::1`, never `0:0:0:0:0:0:0:1`); an IPv6 address is keyed by its **/64** (`2001:db8::/64`), the smallest network a client is given, so one client can't step through its own prefix; and a value that isn't an address (a header's raw text, say) counts as **no address**, warned once per node. It slows one address trying many accounts. **A private or loopback address** reaching its free failures is warned of once per node: it is almost always a reverse proxy's, with `Macaw.Plug.ClientIp` missing, so every client shares one key and a few failures throttle them all;
 - **no address, no address key:** a caller that passes no `:remote_ip` (a console task) is throttled by username alone, rather than sharing one "unknown address" key with every other such caller;
 - **the second factor's own user key,** `{:user, {:second_factor, id}}`, the account's (§4).
 
@@ -64,7 +64,19 @@ for every n from 0 to 16 failures, an account and a name no account has wait the
 a failure stamped 30 s ahead of now earns no wait, for its user key or its address; fifteen stamped an hour ahead wait the cap, not more; six whose latest is ahead wait delay_ms(6)
 ```
 
-**Nothing is ever locked for good:** the right password succeeds once the wait has passed, so a guesser can't lock a user out for longer than the cap.
+**Nothing is ever locked for good, by one address:** the right password succeeds once the wait has passed, and **a failure from an address already at the cap counts against that address alone** (#32), so one address polling an account at the cap doesn't restart the account's wait: it is held to one attempt a cap's length apart by its own key, and the account's owner, from another address, signs in once the account's wait has passed. Many fresh addresses can still keep one account waiting, each paying a hash per attempt; that is the per-account key doing its job, and an operator's `Throttle.reset/0` ends it.
+
+```test:throttle-capped-address
+fifteen failures from one address put an account at the cap; that address's next checked failure, after the wait, counts against the address only, so another address passes while the polling one waits the cap and the account still holds fifteen
+```
+
+```test:throttle-addresses
+an address has one spelling ("0:0:0:0:0:0:0:1" is "::1"), an IPv6 address is keyed by its /64 so two in one /64 share a wait, and a value that is no address (a header's list, an over-long string, a bad tuple) counts as none and is warned of once
+```
+
+```test:throttle-private-warning
+an address reaching its free failures from 127.0.0.1 or 10.1.2.3 is warned of once per node, naming Macaw.Plug.ClientIp; from a public address, never
+```
 
 | Failures | 0–4 | 5 | 6 | 7 | 8 | 9 | 14 | 15 | 1 000 000 |
 |---|---|---|---|---|---|---|---|---|---|
@@ -147,7 +159,7 @@ five failures at 0, then one at 2 000 and one at 1 000, recorded in that order: 
 400 failures at shuffled times 1-400 from concurrent tasks: each row holds 400 failures at 400
 ```
 
-**Idle keys are swept.** `Macaw.Auth.Native.Throttle.sweep/1` (`now`) deletes every row whose last failure is more than a day old (`last_failure_ms` is indexed for it), and returns how many it deleted. So the table holds recent failures only, whatever an attacker sends. A day is longer than the cap, so a swept key had no wait left.
+**Idle keys are swept.** `Macaw.Auth.Native.Throttle.sweep/1` (`now`) deletes every row whose last failure is more than a day old, and a name no account has or no username at all (`name` and `invalid` rows) more than **an hour** old (#32): such a row protects nothing past its wait, and an attacker makes one per name tried (`last_failure_ms` is indexed for it); it returns how many it deleted. So the table holds recent failures only, whatever an attacker sends. A day is longer than the cap, so a swept key had no wait left.
 
 **The process only sweeps.** `Macaw.Auth.Native.Throttle`, which the `macaw_auth` application starts whichever backend is configured ([00 §3](00-overview.md#auth-dependencies)), holds no counts: it runs the sweep every `:sweep_every_ms` (default ten minutes) on its `:clock` (default the system clock), both options of `Macaw.Auth.Native.Throttle.start_link/1`. With no native configuration (`Macaw.Auth.Native.Config.fetch/0` refuses one), there is no table, and it sweeps nothing; a native configuration with a fault is boot's to refuse, or the first sign-in's ([05 §2](05-native-config.md#auth-native-config)). So stopping it, or its crash, loses nothing.
 
@@ -158,7 +170,7 @@ five failures at nell from 192.0.2.120, then the application's throttle process 
 ```
 
 ```test:throttle-sweep
-uma's five failures at 0 and vic's one at a day: sweep at a day deletes nothing; a millisecond later it deletes uma's two rows and keeps vic's, and uma is :ok again
+uma's five failures at 0 and vic's one at a day, both accounts: sweep at a day deletes nothing; a millisecond later it deletes uma's two rows and keeps vic's, and uma is :ok again; a name no account has and an invalid username are swept after an hour, an account kept
 ```
 
 ```test:throttle-sweep-owner

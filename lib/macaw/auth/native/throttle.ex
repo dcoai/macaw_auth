@@ -46,11 +46,16 @@ defmodule Macaw.Auth.Native.Throttle do
 
   import Ecto.Query, only: [from: 2, dynamic: 2]
 
-  alias Macaw.Auth.Native.{Config, ThrottleRecord, UserRecord}
+  alias Macaw.Auth.Native.{Address, Config, ThrottleRecord, UserRecord}
+
+  require Logger
 
   @free 5
   @cap_ms 15 * 60 * 1000
   @idle_ms 24 * 60 * 60 * 1000
+  # A name no account has, or no username at all, protects nothing past its wait, and an
+  # attacker makes one row of it per name tried: an hour, not a day (#32).
+  @name_idle_ms 60 * 60 * 1000
   @sweep_every_ms 10 * 60 * 1000
 
   @typedoc """
@@ -138,11 +143,14 @@ defmodule Macaw.Auth.Native.Throttle do
   @doc "Records a failure for `user` and `ip` at `now`."
   @spec failure(user(), String.t() | nil, integer()) :: :ok
   def failure(user, ip, now) do
+    address = address_failures(ip)
+    if address == @free - 1 and Address.private?(ip), do: warn_private(ip)
+
     # Sorted, so concurrent failures lock rows in one order and never
     # deadlock each other on a database that locks rows (Postgres).
     rows =
       user
-      |> keys(ip)
+      |> counted_keys(ip, address)
       |> Enum.map(&ThrottleRecord.columns/1)
       |> Enum.sort()
       |> Enum.map(fn {kind, subject} ->
@@ -193,13 +201,23 @@ defmodule Macaw.Auth.Native.Throttle do
     :ok
   end
 
-  @doc "Forgets keys whose last failure is older than a day at `now`; returns how many."
+  @doc """
+  Forgets keys whose last failure is older than a day at `now`, and a name
+  no account has (or no username) older than an hour; returns how many.
+  """
   @spec sweep(integer()) :: non_neg_integer()
   def sweep(now) do
-    cutoff = now - @idle_ms
+    day = now - @idle_ms
+    hour = now - @name_idle_ms
 
     {forgot, nil} =
-      repo().delete_all(from(r in ThrottleRecord, where: r.last_failure_ms < ^cutoff))
+      repo().delete_all(
+        from(r in ThrottleRecord,
+          where:
+            r.last_failure_ms < ^day or
+              (r.kind in ["name", "invalid"] and r.last_failure_ms < ^hour)
+        )
+      )
 
     forgot
   end
@@ -226,7 +244,44 @@ defmodule Macaw.Auth.Native.Throttle do
   def now, do: System.system_time(:millisecond)
 
   defp keys(user, nil), do: [{:user, user}]
-  defp keys(user, ip), do: [{:user, user}, {:ip, ip}]
+  defp keys(user, ip), do: [{:user, user}, {:ip, Address.key(ip)}]
+
+  # The keys a failure counts: both, but an address already at the cap counts against
+  # itself alone, so one address polling an account can't hold it at the cap for good:
+  # its own key keeps it at one attempt a cap's length apart (#32).
+  defp counted_keys(user, ip, address_failures) do
+    if ip != nil and delay_ms(address_failures) >= @cap_ms,
+      do: [{:ip, Address.key(ip)}],
+      else: keys(user, ip)
+  end
+
+  defp address_failures(nil), do: 0
+
+  defp address_failures(ip) do
+    {kind, subject} = ThrottleRecord.columns({:ip, Address.key(ip)})
+
+    from(r in ThrottleRecord,
+      where: r.kind == ^kind and r.subject == ^subject,
+      select: r.failures
+    )
+    |> repo().one()
+    |> Kernel.||(0)
+  end
+
+  # Every sign-in counted as one address, a private or loopback one: almost always a
+  # reverse proxy's, with `Macaw.Plug.ClientIp` missing ahead of the plugs, so five
+  # failures by anyone throttle everyone. Said once per node (#32).
+  defp warn_private(ip) do
+    unless :persistent_term.get({__MODULE__, :warned_private}, false) do
+      :persistent_term.put({__MODULE__, :warned_private}, true)
+
+      Logger.warning(
+        "macaw_auth: the throttle is counting sign-ins from #{ip}, a private or loopback " <>
+          "address; behind a reverse proxy, run Macaw.Plug.ClientIp ahead of the plugs, or " <>
+          "every client shares one address and a few failures throttle them all"
+      )
+    end
+  end
 
   defp repo, do: Config.get().repo
 

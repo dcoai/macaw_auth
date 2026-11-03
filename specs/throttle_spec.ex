@@ -72,6 +72,7 @@ defmodule Macaw.Auth.Specs.Throttle do
   constant(:success_resets_address, default: false)
   constant(:persistent, default: true)
   constant(:clamp_wait, default: true)
+  constant(:name_idle, default: 3)
   constant(:skews, default: set([1]))
 
   variable(:now, type: 0..^horizon)
@@ -129,7 +130,7 @@ defmodule Macaw.Auth.Specs.Throttle do
   action :fail, params: [p: ^procs] do
     require phase(proc[p]) == :verify
     let({:verify, u, a, ts} = proc[p])
-    let(keys = attempt_keys(u, a))
+    let(keys = counted_keys(table, u, a, ^free, ^base, ^cap))
 
     table =
       cond do
@@ -192,8 +193,8 @@ defmodule Macaw.Auth.Specs.Throttle do
 
   # `Throttle.sweep/1` at `now`: a key whose last failure is more than `idle` old.
   action :sweep do
-    table = sweep_rows(table, now - ^idle)
-    truth = sweep_rows(truth, now - ^idle)
+    table = sweep_rows(table, now - ^idle, now - ^name_idle)
+    truth = sweep_rows(truth, now - ^idle, now - ^name_idle)
   end
 
   invariant :no_early_admit,
@@ -228,6 +229,14 @@ defmodule Macaw.Auth.Specs.Throttle do
   # The keys an attempt counts: no address, no address key.
   def attempt_keys(u, :none), do: [{:user, u}]
   def attempt_keys(u, a), do: [{:user, u}, {:ip, a}]
+
+  # The keys a failure counts: an address already at the cap counts against itself
+  # alone (macaw_auth#32), so one address can't hold a user at the cap for good.
+  def counted_keys(table, u, a, free, base, cap) do
+    if a != :none and delay(count(table, {:ip, a}), free, base, cap) >= cap,
+      do: [{:ip, a}],
+      else: attempt_keys(u, a)
+  end
 
   # `Throttle.delay_ms/1`, over the model's constants.
   def delay(n, free, _base, _cap) when n < free, do: 0
@@ -324,7 +333,14 @@ defmodule Macaw.Auth.Specs.Throttle do
     end)
   end
 
-  def sweep_rows(rows, cutoff), do: MapSet.reject(rows, fn {_, _, last} -> last < cutoff end)
+  # `Throttle.sweep/1`: an address after `idle`, a user key after `name_idle` (the model's
+  # users stand for names no account has, which the code keeps an hour, macaw_auth#32).
+  def sweep_rows(rows, cutoff, name_cutoff) do
+    MapSet.reject(rows, fn
+      {{:user, _}, _, last} -> last < name_cutoff
+      {_, _, last} -> last < cutoff
+    end)
+  end
 
   # Keys no failure is part-way through.
   def settled_keys(table, truth, proc) do

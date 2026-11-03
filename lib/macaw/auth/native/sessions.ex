@@ -94,9 +94,7 @@ defmodule Macaw.Auth.Native.Sessions do
     )
   end
 
-  defp ip(nil), do: nil
-  defp ip(ip) when is_binary(ip), do: ip
-  defp ip(ip) when is_tuple(ip), do: ip |> :inet.ntoa() |> to_string()
+  defp ip(ip), do: Macaw.Auth.Native.Address.canonical(ip)
 
   defp truncate(agent) when is_binary(agent), do: String.slice(agent, 0, @user_agent_max)
   defp truncate(_), do: nil

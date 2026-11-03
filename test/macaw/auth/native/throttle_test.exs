@@ -72,6 +72,67 @@ defmodule Macaw.Auth.Native.ThrottleTest do
     assert Throttle.check(judy, nil, ms(@cap)) == :ok
   end
 
+  @tag verifies: "throttle-capped-address"
+  test "an address at the cap counts against itself alone: one address can't hold an account at the cap (#32)" do
+    victim = {:account, Ecto.UUID.generate()}
+
+    # Fifteen failures from one address put the account and the address at the cap.
+    for _ <- 1..15, do: Throttle.failure(victim, "192.0.2.66", ms(0))
+    assert Throttle.check(victim, nil, ms(0)) == {:delay, @cap}
+
+    # The attacker's next checked attempt, once the wait passed, counts against its
+    # address only: the account's wait is not restarted, and another address signs in.
+    Throttle.failure(victim, "192.0.2.66", ms(@cap))
+    assert Throttle.check(victim, "192.0.2.77", ms(@cap)) == :ok
+    assert Throttle.check(victim, "192.0.2.66", ms(@cap)) == {:delay, @cap}
+    assert [{_, 15, _}] = row({:user, victim})
+  end
+
+  @tag verifies: "throttle-addresses"
+  test "an address has one spelling, IPv6 counts by its /64, and what is no address counts as none (#32)" do
+    alias Macaw.Auth.Native.Address
+
+    assert Address.canonical("0:0:0:0:0:0:0:1") == "::1"
+    assert Address.canonical({192, 0, 2, 1}) == "192.0.2.1"
+    assert Address.canonical("2001:DB8::1") == "2001:db8::1"
+    assert Address.key("2001:db8:0:0:aaaa::1") == "2001:db8::/64"
+    assert Address.key("2001:db8:0:0:bbbb::2") == "2001:db8::/64"
+    assert Address.key("192.0.2.1") == "192.0.2.1"
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        :persistent_term.erase({Address, :warned})
+        assert Address.canonical("192.0.2.1, 10.0.0.1") == nil
+        assert Address.canonical(String.duplicate("1", 300)) == nil
+        assert Address.canonical({999, 0, 0, 0}) == nil
+      end)
+
+    assert length(String.split(log, "a :remote_ip that is no address")) == 2
+
+    # Two addresses of one /64 share a key; a sign-in with no address counts none.
+    for _ <- 1..5, do: Throttle.failure({:name, "ivy"}, "2001:db8::1", ms(0))
+    assert Throttle.check({:name, "other"}, "2001:db8::ffff", ms(0)) == {:delay, 1_000}
+
+    assert [{{:ip, "2001:db8::/64"}, 5, _}] =
+             Enum.filter(Throttle.rows(), &match?({{:ip, _}, _, _}, &1))
+  end
+
+  @tag verifies: "throttle-private-warning"
+  test "the address reaching its free failures from a private or loopback peer is warned of, once (#32)" do
+    :persistent_term.erase({Throttle, :warned_private})
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        for _ <- 1..12, do: Throttle.failure({:name, "pat"}, "127.0.0.1", ms(0))
+        for _ <- 1..12, do: Throttle.failure({:name, "pat"}, "10.1.2.3", ms(0))
+        for _ <- 1..12, do: Throttle.failure({:name, "pat"}, "192.0.2.8", ms(0))
+      end)
+
+    assert length(String.split(log, "a private or loopback address")) == 2
+    assert Macaw.Auth.Native.Address.private?("fd00::1")
+    refute Macaw.Auth.Native.Address.private?("192.0.2.8")
+  end
+
   @tag verifies: "throttle-skew"
   test "a last failure ahead of now never adds to the wait (#24)" do
     # One failure stamped by a node whose clock is 30 s ahead: no wait is earned.
@@ -254,13 +315,26 @@ defmodule Macaw.Auth.Native.ThrottleTest do
       # here they take turns at it; the one statement is what makes each
       # failure count on a database with concurrent writers too.
       times
-      |> Task.async_stream(&Throttle.failure(zed, "192.0.2.5", ms(&1)),
+      |> Task.async_stream(&Throttle.failure(zed, nil, ms(&1)),
         max_concurrency: System.schedulers_online() * 4
       )
       |> Stream.run()
 
       assert row({:user, zed}) == [{{:user, zed}, 400, ms(400)}]
+
+      # With an address, it counts every one; the user key stops once the address is at
+      # the cap (#32), so it holds at least the cap's count and no more than all of them.
+      amos = {:name, "amos"}
+
+      times
+      |> Task.async_stream(&Throttle.failure(amos, "192.0.2.5", ms(&1)),
+        max_concurrency: System.schedulers_online() * 4
+      )
+      |> Stream.run()
+
       assert row({:ip, "192.0.2.5"}) == [{{:ip, "192.0.2.5"}, 400, ms(400)}]
+      assert [{_, n, _}] = row({:user, amos})
+      assert n >= 15 and n <= 400
     end
   end
 
@@ -268,13 +342,25 @@ defmodule Macaw.Auth.Native.ThrottleTest do
     @tag verifies: "throttle-sweep"
     test "forgets keys whose last failure is over a day old" do
       day = 24 * 60 * 60 * 1000
-      for _ <- 1..5, do: Throttle.failure({:name, "uma"}, "192.0.2.3", ms(0))
-      Throttle.failure({:name, "vic"}, nil, ms(day))
+      hour = 60 * 60 * 1000
+      uma = {:account, Ecto.UUID.generate()}
+      vic = {:account, Ecto.UUID.generate()}
+      for _ <- 1..5, do: Throttle.failure(uma, "192.0.2.3", ms(0))
+      Throttle.failure(vic, nil, ms(day))
 
       assert Throttle.sweep(ms(day)) == 0
       assert Throttle.sweep(ms(day + 1)) == 2
-      assert Throttle.check({:name, "uma"}, "192.0.2.3", ms(day + 1)) == :ok
-      assert Throttle.rows() == [{{:user, {:name, "vic"}}, 1, ms(day)}]
+      assert Throttle.check(uma, "192.0.2.3", ms(day + 1)) == :ok
+      assert Throttle.rows() == [{{:user, vic}, 1, ms(day)}]
+
+      # A name no account has, and no username at all, are kept an hour (#32).
+      Throttle.reset()
+      Throttle.failure({:name, "nobody"}, nil, ms(0))
+      Throttle.failure(:invalid, nil, ms(0))
+      Throttle.failure(vic, nil, ms(0))
+      assert Throttle.sweep(ms(hour)) == 0
+      assert Throttle.sweep(ms(hour + 1)) == 2
+      assert Throttle.rows() == [{{:user, vic}, 1, ms(0)}]
     end
 
     @tag verifies: "throttle-sweep-owner"
@@ -376,7 +462,7 @@ defmodule Macaw.Auth.Native.ThrottleTest do
       assert Throttle.delay_ms(5) == 1_000
       assert Throttle.delay_ms(40) == @cap
 
-      Throttle.failure({:name, "ava"}, "192.0.2.60", ms(0))
+      Throttle.failure({:account, Ecto.UUID.generate()}, "192.0.2.60", ms(0))
       assert Throttle.sweep(ms(@day)) == 0
       assert Throttle.sweep(ms(@day + 1)) == 2
     end

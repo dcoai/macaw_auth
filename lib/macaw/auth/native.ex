@@ -123,9 +123,7 @@ defmodule Macaw.Auth.Native do
   defp text(value) when is_binary(value), do: value
   defp text(_), do: ""
 
-  defp address(nil), do: nil
-  defp address(ip) when is_binary(ip), do: ip
-  defp address(ip) when is_tuple(ip), do: ip |> :inet.ntoa() |> to_string()
+  defp address(ip), do: Macaw.Auth.Native.Address.canonical(ip)
 
   defp clock(opts) do
     case Keyword.get(opts, :now) do

@@ -98,6 +98,7 @@ defmodule Macaw.Auth.Specs.ThrottleConformanceTest do
     base: 1_000,
     cap: 15 * 60 * 1000,
     idle: @day,
+    name_idle: 60 * 60 * 1000,
     horizon: 100 * @day,
     ticks: MapSet.new([1, 999, 1_000, 30_000, 15 * 60 * 1000, @day]),
     # A clock behind a row's time (#24): another node's, or one stepped back.
