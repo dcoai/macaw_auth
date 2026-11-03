@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **CI:** a `raises` job runs the family's `ci/raises.exs` over `lib/` against `ci/raises_allowlist.exs` (four `!` twins and four Mix tasks), so a new raise outside the list fails the pipeline (#56, #21).
 - **Fixed:** `Macaw.Auth.Native.authenticate/2` refuses credentials that are not a map or keyword list (`{:error, :invalid_credentials}`) where it raised; properties over generated malformed input prove the sign-in, session, request, configuration and LDAP readers answer values (#55, #21).
 - **Breaking, errors are values** (#54, #21): `Macaw.Auth.path/1` answers `{:ok, path} | {:error, {:unknown_path, name}}` (twin `path!/1`); `Macaw.Auth.Plug.public_scheme/0` answers `{:ok, scheme | nil} | {:error, message}` (twin `public_scheme!/0`), and a bad `public_url` refuses boot as the start's error value; `Macaw.Auth.Native.Config.load/0` is new (twin `load!/0`); a sealing-key fault on a request is `{:error, :second_factor_unavailable}`, logged as an error, where it raised `SealingKeyError` (`Seal.key!/1` still raises, by name); a directory entry the users table can't hold is `{:error, :invalid_entry}`, where it raised.
 - **Security:** usernames fold ASCII only: `"\u212Aate"` (KELVIN SIGN) is refused rather than normalized to `kate`, so no distinct directory name becomes an existing user (#53, #34).

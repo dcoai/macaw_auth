@@ -81,6 +81,14 @@ no-sleep:
   script:
     - elixir ci/no_sleep.exs
 
+# Errors are values (spec/00 §6): no raise, throw or exit in lib/ outside the reasoned
+# allowlist ci/raises_allowlist.exs (ci/raises.exs, the family's copy, #21).
+raises:
+  image: $ELIXIR_IMAGE
+  stage: check
+  script:
+    - elixir ci/raises.exs
+
 # No test times its code (ci/no_timing.exs): no `:timer.tc`, monotonic clock
 # or perf counter in test/ or the conformance kit; a claim about time is
 # checked by the work that runs. The self-test first: planted timings must fail.
