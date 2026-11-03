@@ -46,7 +46,7 @@ defmodule Macaw.Auth.Native.UserCommands do
   @spec run([String.t()], String.t() | nil, keyword()) ::
           {:ok, [map()]} | {:error, String.t()}
   def run(argv, password, opts) do
-    with :ok <- no_password_in(argv, opts),
+    with :ok <- no_password_in(argv, password, opts),
          {:ok, command} <- parse(argv),
          :ok <- start() do
       command(command, password, opts)
@@ -62,7 +62,7 @@ defmodule Macaw.Auth.Native.UserCommands do
   @spec bootstrap([String.t()], String.t() | nil, keyword()) ::
           {:ok, [map()]} | {:error, String.t()}
   def bootstrap(argv, password, opts) do
-    with :ok <- no_password_in(argv, opts),
+    with :ok <- no_password_in(argv, password, opts),
          {:ok, name, role} <- parse_bootstrap(argv),
          :ok <- start() do
       case Native.bootstrap_admin(%{username: name, password: password, role: role}) do
@@ -98,11 +98,21 @@ defmodule Macaw.Auth.Native.UserCommands do
 
   # ── Parsing ───────────────────────────────────────────────────────────
 
-  defp no_password_in(argv, opts) do
-    if Enum.any?(argv, &password_flag?/1),
-      do:
-        {:error, "a password is never read from the command line: set #{var(opts)} to it instead"},
-      else: :ok
+  # A password flag, or a word that is the password itself (NAME forgotten, so the
+  # password stands where the name goes, #33): refused, the word never repeated.
+  defp no_password_in(argv, password, opts) do
+    cond do
+      Enum.any?(argv, &password_flag?/1) ->
+        {:error, "a password is never read from the command line: set #{var(opts)} to it instead"}
+
+      is_binary(password) and password != "" and password in argv ->
+        {:error,
+         "a word on the command line is the password #{var(opts)} holds: it is never " <>
+           "read from there, and is not repeated here; give the user's NAME"}
+
+      true ->
+        :ok
+    end
   end
 
   defp password_flag?(arg), do: arg in ["-p", "--password"] or arg =~ ~r/\A--password=/
@@ -212,7 +222,7 @@ defmodule Macaw.Auth.Native.UserCommands do
         {:ok, [%{ok: true, second_factor_reset: record.username}]}
 
       nil ->
-        {:error, "no user named #{name}"}
+        {:error, no_user(name)}
     end
   end
 
@@ -233,14 +243,29 @@ defmodule Macaw.Auth.Native.UserCommands do
   # ── Answers ───────────────────────────────────────────────────────────
 
   defp answer({:ok, record}, _name, _command), do: {:ok, record}
-  defp answer({:error, :not_found}, name, _command), do: {:error, "no user named #{name}"}
+  defp answer({:error, :not_found}, name, _command), do: {:error, no_user(name)}
 
+  # Read again for its directory's name; a user deleted between the two reads is gone,
+  # answered as one, never a crash (#33).
   defp answer({:error, :not_local}, name, command) do
-    %UserRecord{username: username, source: source} = Native.get_user(name)
+    case {Native.get_user(name), command} do
+      {nil, _} ->
+        {:error, no_user(name)}
 
-    case command do
-      :roles -> {:error, "#{username}'s roles come from the directory #{source}"}
-      :password -> {:error, "#{username}'s password is checked by the directory #{source}"}
+      {%UserRecord{username: username, source: source}, :roles} ->
+        {:error, "#{username}'s roles come from the directory #{source}"}
+
+      {%UserRecord{username: username, source: source}, :password} ->
+        {:error, "#{username}'s password is checked by the directory #{source}"}
+    end
+  end
+
+  # Only a word that is a username is repeated: anything else may be what the operator
+  # never meant to show (#33).
+  defp no_user(name) do
+    case UserRecord.normalize_username(name) do
+      {:ok, username} -> "no user named #{username}"
+      {:error, :invalid_username} -> "no user named that (not a valid username, not repeated)"
     end
   end
 

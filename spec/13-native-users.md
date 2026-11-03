@@ -98,7 +98,7 @@ with no user, an empty or nil password is {:error, :no_password}, an empty or mi
 
 - **NAME in an answer is the stored username,** lower case.
 - **A role is a word, not a flag:** `add` needs at least one `--role`, and `roles` at least one role; a role that is empty or starts with `-` is a usage error.
-- **The errors:** `"no user named NAME"`; `"NAME's roles come from the directory SOURCE"` and `"NAME's password is checked by the directory SOURCE"` for a directory user; a changeset's errors on one line, `"username: has already been taken"`; for a missing password, `"set VAR to the password (it is never read from the command line)"`; for any other shape of words, `"usage: "` and the commands (`Macaw.Auth.Native.UserCommands.usage/0`).
+- **The errors:** `"no user named NAME"` (a valid NAME only, §3.1), also when a directory user is deleted between the command and its answer, never a crash; `"NAME's roles come from the directory SOURCE"` and `"NAME's password is checked by the directory SOURCE"` for a directory user; a changeset's errors on one line, `"username: has already been taken"`; for a missing password, `"set VAR to the password (it is never read from the command line)"`; for any other shape of words, `"usage: "` and the commands (`Macaw.Auth.Native.UserCommands.usage/0`).
 - **Words are matched as strings;** nothing typed becomes an atom ([macaw_host 03 §1](https://github.com/dcoai/macaw_host/blob/main/spec/03-release.md#host-release-protocol)).
 
 ```test:users-commands
@@ -111,7 +111,15 @@ delete " Nora " answers deleted "nora", and nora is gone with her session; delet
 
 ### 3.1 A password never comes from the command line {#auth-users-passwords}
 
-**A password never comes from the command line,** where `ps` and shell history show it: `add`, `password` and `bootstrap` take it from an environment variable (§4, §5), and **a `--password`, `--password=…` or `-p` anywhere among the words is refused** before anything runs, `"a password is never read from the command line: set VAR to it instead"`. **No message repeats a word it didn't understand,** which may be a password typed in the wrong place: a stray word is a usage error, and the only word an answer repeats is a user's name. The password appears in no answer.
+**A password never comes from the command line,** where `ps` and shell history show it: `add`, `password` and `bootstrap` take it from an environment variable (§4, §5), and **a `--password`, `--password=…` or `-p` anywhere among the words is refused** before anything runs, `"a password is never read from the command line: set VAR to it instead"`. **No message repeats a word it didn't understand,** which may be a password typed in the wrong place: a stray word is a usage error, and the only word an answer repeats is a user's name, **and only one that is a valid username** (normalized, as sign-in does): any other is `"no user named that (not a valid username, not repeated)"` (#33). **A word that is the password itself** (the variable's value standing where NAME goes, `password hunter2` with the name forgotten) **is refused before anything runs, for every command,** `"a word on the command line is the password VAR holds: it is never read from there, and is not repeated here; give the user's NAME"`, since `hunter2` is a valid username and would otherwise be repeated. The password appears in no answer.
+
+```test:users-password-as-name
+with the variable holding "hunter2", password hunter2, add hunter2 --role admin, disable hunter2, roles hunter2 --role admin and bootstrap hunter2 --role admin are each refused naming the variable and without "hunter2"; with another password, password hunter2 sets the user hunter2's
+```
+
+```test:users-no-user-echo
+disable "Nobody" is "no user named nobody"; disable of "s3cr3t pass!", "x;rm -rf" or "-oops", and reset-second-factor of "not a name!", are "no user named that (not a valid username, not repeated)"
+```
 
 ```test:users-password-argv
 add carol with --password hunter2, --password=hunter2 or -p hunter2, and password bob with --password or -p, are each refused with exit status 1 and one error line naming the variable and "never read from the command line", without "hunter2"; a stray hunter2 after add carol or password bob is a usage error without it; carol isn't made, bob's password is unchanged

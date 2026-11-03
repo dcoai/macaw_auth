@@ -16,6 +16,43 @@ defmodule Macaw.Auth.Native.UserCommandsTest do
 
   defp run(words, password \\ nil), do: UserCommands.run(words, password, @opts)
 
+  @tag verifies: "users-password-as-name"
+  test "the password standing where NAME goes is refused and never repeated, whatever the command (#33)" do
+    local_user!("hunter2", "its own pw")
+
+    for words <- [
+          ["password", "hunter2"],
+          ["add", "hunter2", "--role", "admin"],
+          ["disable", "hunter2"],
+          ["roles", "hunter2", "--role", "admin"]
+        ] do
+      assert {:error, message} = run(words, "hunter2")
+      assert message =~ "a word on the command line is the password THE_PASSWORD holds"
+      refute message =~ "hunter2", inspect(words)
+    end
+
+    assert {:error, message} =
+             UserCommands.bootstrap(["hunter2", "--role", "admin"], "hunter2", @opts)
+
+    refute message =~ "hunter2"
+
+    # A real name with a different password is the ordinary command.
+    assert {:ok, _} = run(["password", "hunter2"], "a different pw")
+  end
+
+  @tag verifies: "users-no-user-echo"
+  test "only a valid username is repeated in \"no user named\" (#33)" do
+    assert run(["disable", "Nobody"]) == {:error, "no user named nobody"}
+
+    for name <- ["s3cr3t pass!", "x;rm -rf", "-oops"] do
+      assert run(["disable", name]) ==
+               {:error, "no user named that (not a valid username, not repeated)"}
+    end
+
+    assert run(["reset-second-factor", "not a name!"]) ==
+             {:error, "no user named that (not a valid username, not repeated)"}
+  end
+
   @tag verifies: "users-password-fault"
   test "a password holding NUL, or past the hasher's bytes, is refused as a value, nothing stored (#26)" do
     long = String.duplicate("a", 72) <> "XYZ"
