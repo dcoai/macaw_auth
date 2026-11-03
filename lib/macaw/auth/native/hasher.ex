@@ -93,12 +93,21 @@ defmodule Macaw.Auth.Native.Hasher do
   @spec verify(module(), String.t(), String.t() | nil) :: boolean()
   def verify(configured, password, hash) when is_binary(hash) do
     case owner(configured, hash) do
-      {:ok, module} -> module.verify(password, hash)
+      {:ok, module} -> module.verify(password, hash) or spent(configured, hash)
       :error -> configured.no_user_verify()
     end
   end
 
   def verify(configured, _password, nil), do: configured.no_user_verify()
+
+  # A refusal pays at least the configured hasher's work (#28): a hash made by another
+  # algorithm, or at other parameters (a legacy row), may be cheaper to check than the
+  # configured one an unknown name spends, which would tell the two apart. Such a
+  # refusal spends a configured verification too: longer than an unknown name's, never
+  # shorter. A hash at the configured parameters already cost what it should.
+  defp spent(configured, hash) do
+    if needs_rehash?(configured, hash), do: configured.no_user_verify(), else: false
+  end
 
   @doc """
   Whether `password` may be set under `hasher`: `:ok`, or `{:error,

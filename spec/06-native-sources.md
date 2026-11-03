@@ -35,6 +35,12 @@ a password source with hasher: :x is "sources[local].hasher: is not a known sett
 - **when no source knows the user,** the result is the last source's refusal (`{:error, :invalid_credentials, nil}` with no sources);
 - **a provisioning refusal is final** (`{:error, reason, source}`).
 
+**Every refusal pays at least the configured hasher's work** (#28). A Password source spends it whatever it decides (§3). A refusal **another source decided** (a directory's, final) spends none there, while a name that directory doesn't know goes on to a Password source and pays one, so timing would tell the directory's names from the rest: `Macaw.Auth.Native.authenticate/2` spends the configured hasher's `no_user_verify/0` for every refusal a source other than a Password source decided, as the throttled refusal does ([05 §1.2](05-native-config.md#auth-native-throttled)). A Password source earlier in the chain spent its own for every name alike, so the count is the same for all.
+
+```test:refusal-work-chain
+with [search-mode directory, local] and a counting hasher: erin's wrong directory password (final) does [no_user_verify], as an unknown name does; with [local, directory], erin and an unknown name do the same work
+```
+
 ```test:chain-order
 two directories that both have "ann": her first directory's password signs her in from it and only it is asked; her second directory's password is refused, still asking only the first; "ben", known only to the second, signs in from the second after both are asked
 ```
@@ -58,6 +64,11 @@ with [local, directory] and a username neither has, the directory is asked too, 
 - **It knows a user whose row has a password hash.** A directory user's row (no hash) is not its to judge, and the attempt passes on (`:no_user`).
 - **The username is normalized** (§5) before it is looked up, so `"  BOB "` is `bob`.
 - **An unknown user and a wrong password take the same time:** an unknown user (or an invalid username, or a row without a hash) spends the hasher's `no_user_verify/0`, so the response time can't tell which usernames exist. A missing password is checked as `""`.
+- **A legacy row refused costs the configured work too** (#28): a wrong password against a hash another algorithm made, or the configured one at other parameters (a row needing a rehash, [08 §3](08-native-hashers.md#auth-hasher-rehash)), spends the configured hasher's `no_user_verify/0` beside its own check. Such a refusal takes **longer than an unknown name's, never shorter**, until the row is rehashed at that user's next sign-in; the residual tells that a legacy row exists, never that a name is unknown.
+
+```test:refusal-work-legacy
+with a counting hasher: an unknown name does [no_user_verify]; a row at the configured cost [verify]; an argon2 row [no_user_verify] beside argon2's own check; a bcrypt row at cost 5 [verify, no_user_verify]; the argon2 row's right password signs in with no extra work
+```
 - **The password is checked before the account's state,** so `:disabled` is only ever said to someone who knows the password.
 - **A hash made with other parameters, or by the other algorithm, is replaced** at a successful sign-in ([08 §3](08-native-hashers.md#auth-hasher-rehash)).
 

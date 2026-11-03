@@ -8,8 +8,10 @@ defmodule Macaw.Auth.Test.FakeLdap do
   The directory is a map:
   - `binds`: DN => password, the binds it accepts;
   - `entries`: DN => `%{attribute => [value]}`, read by a base-object search;
-  - `groups`: `[%{dn, cn, members}]`, found by an equality match on any
-    member attribute whose value is in `members`;
+  - `groups`: `[%{dn, cn, members}]`, found by an equality match on a
+    member attribute (`member`, `uniqueMember`, `memberUid`) whose value is
+    in `members`; an equality match on any other attribute finds the
+    `entries` holding that value, as a user search does;
   - `group_readers`: the DNs whose bind may read the groups (`:anyone`, the
     default, for any bind). Any other bind's group search finds nothing, as
     a directory restricting reads does;
@@ -123,9 +125,13 @@ defmodule Macaw.Auth.Test.FakeLdap do
             :error -> []
           end
 
-        {:wholeSubtree, {:equalityMatch, {:AttributeValueAssertion, _attr, value}}} ->
-          send(owner, {:fake_ldap, :group_search, bound})
-          groups(dir, bound, to_string(value))
+        {:wholeSubtree, {:equalityMatch, {:AttributeValueAssertion, attr, value}}} ->
+          if to_string(attr) in ~w(member uniqueMember memberUid) do
+            send(owner, {:fake_ldap, :group_search, bound})
+            groups(dir, bound, to_string(value))
+          else
+            holding(dir, to_string(attr), to_string(value))
+          end
       end
 
     entries =
@@ -136,6 +142,14 @@ defmodule Macaw.Auth.Test.FakeLdap do
       end
 
     entries ++ [{:searchResDone, result(:success)}]
+  end
+
+  defp holding(dir, attr, value) do
+    for {dn, attrs} <- dir.entries,
+        {name, values} <- attrs,
+        String.downcase(name) == String.downcase(attr),
+        value in values,
+        do: {dn, attrs}
   end
 
   defp groups(dir, bound, value) do

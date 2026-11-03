@@ -60,7 +60,7 @@ a bcrypt hash made at log_rounds 4 needs a rehash at 5; an argon2 hash made at t
 
 ## 3. Rehashing at sign-in {#auth-hasher-rehash}
 
-`Macaw.Auth.Native.Hasher.verify/3` (`configured`, `password`, `hash`) **verifies with whichever available algorithm made the hash:** the configured one first, then any other whose library is loaded. A hash no available algorithm owns, or none at all, spends the configured hasher's no-user time and is false.
+`Macaw.Auth.Native.Hasher.verify/3` (`configured`, `password`, `hash`) **verifies with whichever available algorithm made the hash:** the configured one first, then any other whose library is loaded. A hash no available algorithm owns, or none at all, spends the configured hasher's no-user time and is false. **A false verification against a hash that needs a rehash** (another algorithm's, or the configured one's at other parameters) **spends the configured no-user time too,** so a refusal is never cheaper than an unknown name's ([06 §3](06-native-sources.md#auth-source-password), #28).
 
 `Macaw.Auth.Native.Hasher.needs_rehash?/2` (`configured`, `hash`) is true when **the configured algorithm doesn't own the hash, or does and its parameters changed.**
 

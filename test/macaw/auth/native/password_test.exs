@@ -126,6 +126,81 @@ defmodule Macaw.Auth.Native.Source.PasswordTest do
     end
   end
 
+  describe "every refusal pays the configured hasher's work (#28)" do
+    alias Macaw.Auth.Native.Source.Ldap
+    alias Macaw.Auth.Test.{CountingHasher, FakeLdap}
+
+    defp work(username, opts \\ []) do
+      CountingHasher.work(fn ->
+        assert {:error, _} = sign_in(username, Keyword.get(opts, :password, "wrong"))
+      end)
+    end
+
+    @tag verifies: "refusal-work-legacy"
+    test "a legacy row (another algorithm, another cost) refused costs the configured work and more, never less" do
+      configure!(hasher: CountingHasher)
+
+      Repo.insert!(%UserRecord{
+        username: "argon",
+        source: "local",
+        hashed_password: Argon2.hash_pwd_salt("pw")
+      })
+
+      cheap = Bcrypt.Base.hash_password("pw", Bcrypt.Base.gen_salt(5))
+      Repo.insert!(%UserRecord{username: "cheap", source: "local", hashed_password: cheap})
+      local_user!("hank", "correct horse battery")
+
+      # An unknown name: one configured verification against nothing.
+      assert work("nobody") == [:no_user_verify]
+      # A row at the configured cost: its one verification.
+      assert work("hank") == [:verify]
+      # Argon2's own check is not counted; the configured work is spent beside it.
+      assert work("argon") == [:no_user_verify]
+      # The configured hasher owns it, at another cost: its verify, and the configured work.
+      assert work("cheap") == [:verify, :no_user_verify]
+      # The right password signs in, and pays nothing extra.
+      assert CountingHasher.work(fn -> assert {:ok, _} = sign_in("argon", "pw") end)
+             |> Enum.count(&(&1 == :no_user_verify)) == 0
+    end
+
+    @tag verifies: "refusal-work-chain"
+    test "with a directory before the local source, its final refusal costs what an unknown name does" do
+      base = "dc=example,dc=test"
+      erin = "uid=erin,cn=users,#{base}"
+      svc = "cn=svc,#{base}"
+
+      port =
+        FakeLdap.start(%{
+          binds: %{erin => "erin-pw", svc => "svc-pw"},
+          entries: %{erin => %{"uid" => ["erin"]}}
+        })
+
+      ldap = %{
+        type: :ldap,
+        name: "nas",
+        host: "127.0.0.1",
+        port: port,
+        ssl: false,
+        allow_plaintext: true,
+        search: %{base_dn: "cn=users,#{base}", bind_dn: svc, bind_password: "svc-pw"},
+        default_role: "viewer"
+      }
+
+      configure!(hasher: CountingHasher, sources: [ldap, %{type: :password}])
+
+      # Erin's wrong password is final in search mode: the directory decided, and the
+      # configured work is spent for it, as the Password source spends it for a stranger.
+      assert work("erin") == [:no_user_verify]
+      assert work("nobody") == [:no_user_verify]
+      assert {:ok, _} = sign_in("erin", "erin-pw")
+
+      # Local first: a stranger pays the local source's work, then the directory's refusal.
+      configure!(hasher: CountingHasher, sources: [%{type: :password}, ldap])
+      assert work("erin") == work("nobody")
+      assert Ldap.knows?(elem(Ldap.parse(ldap, env: %{}), 1), :invalid_credentials)
+    end
+  end
+
   # Each section's own text, beside the hints inside it.
   describe "the sections of spec 06" do
     @tag verifies: "auth-source-password"

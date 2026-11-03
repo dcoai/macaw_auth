@@ -113,11 +113,25 @@ defmodule Macaw.Auth.Native do
             {:ok, to_user(record)}
 
           {:error, reason, source} ->
+            spend_unless_hashed(config, source)
             Throttle.failure(key, ip, now)
             event(:error, reason, source, nil)
             {:error, if(reason == :disabled, do: :disabled, else: :invalid_credentials)}
         end
     end
+  end
+
+  # Every refusal pays at least the configured hasher's work (#28). A Password source
+  # that decided spent it (a verification, or one against nothing); a refusal another
+  # source decided (a directory's, final) spent none there, while a name that source
+  # doesn't know goes on to the Password source and pays one, which would tell the
+  # directory's names from the rest. A Password source before the deciding one spent its
+  # own already, for every name alike, so the count stays the same for all.
+  defp spend_unless_hashed(_config, %Source.Password{}), do: :ok
+
+  defp spend_unless_hashed(config, _directory_or_none) do
+    config.hasher.no_user_verify()
+    :ok
   end
 
   defp text(value) when is_binary(value), do: value
