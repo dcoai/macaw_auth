@@ -288,6 +288,36 @@ defmodule Macaw.Auth.Native.ConfigTest do
     assert %Config{totp_required: true} = Config.load!()
   end
 
+  @tag verifies: "seal-key-undefined"
+  test "a sealing-key function that isn't defined is an error naming it, never its arguments (#64)" do
+    secret = "literal-secret-in-args-#{System.unique_integer([:positive])}"
+    previous = Application.get_env(:macaw_auth, Macaw.Auth.Native)
+    on_exit(fn -> Application.put_env(:macaw_auth, Macaw.Auth.Native, previous) end)
+
+    for source <- [
+          {NoSuch.Module, :key, [secret]},
+          {__MODULE__, :no_such_key, [secret]},
+          {__MODULE__, :good_key, [secret]}
+        ] do
+      {module, function, _args} = source
+      name = "#{inspect(module)}.#{function}/1"
+
+      assert Macaw.Auth.Native.Seal.key(source) ==
+               {:error, "sealing_key #{name} is not defined"}
+
+      # At boot, through the configuration: the same error value, no raise. `load/0`
+      # reads the configuration afresh (`fetch/0` would answer one already recorded).
+      Application.put_env(:macaw_auth, Macaw.Auth.Native, repo: @repo, sealing_key: source)
+
+      assert {:error, message} = Config.load()
+
+      assert message ==
+               "config :macaw_auth, Macaw.Auth.Native: sealing_key #{name} is not defined"
+
+      refute message =~ secret
+    end
+  end
+
   # Each section's own text, beside the hints inside it.
   describe "the sections of spec 05 and 06" do
     @tag verifies: "auth-native-config"

@@ -9,7 +9,10 @@ defmodule Macaw.Auth.Native.Seal do
   - **The key.** `sealing_key` is a binary of at least 32 bytes, or
     `{module, function, args}` returning one, called at each use (so a
     host can keep it in its data directory, or derive it from its
-    `secret_key_base`, without this library depending on how). It is
+    `secret_key_base`, without this library depending on how), and
+    checked to be defined before it is called: one that isn't is an
+    error naming the function, never its arguments (#64). Pass the
+    function a name to look up, never the secret itself. It is
     never logged and never in telemetry; the configuration's `inspect`
     leaves it out. A missing or short key is `Macaw.Auth.Native.SealingKeyError`
     at first use, naming the fault and never the value.
@@ -53,13 +56,17 @@ defmodule Macaw.Auth.Native.Seal do
 
   def key({module, function, args} = source)
       when is_atom(module) and is_atom(function) and is_list(args) do
-    case apply(module, function, args) do
-      key when is_binary(key) and byte_size(key) >= @min_bytes ->
-        {:ok, derive(key)}
+    if defined?(source) do
+      case apply(module, function, args) do
+        key when is_binary(key) and byte_size(key) >= @min_bytes ->
+          {:ok, derive(key)}
 
-      _ ->
-        {:error,
-         "sealing_key #{describe(source)} did not return a binary of at least #{@min_bytes} bytes"}
+        _ ->
+          {:error,
+           "sealing_key #{describe(source)} did not return a binary of at least #{@min_bytes} bytes"}
+      end
+    else
+      {:error, "sealing_key #{describe(source)} is not defined"}
     end
   end
 
@@ -82,6 +89,11 @@ defmodule Macaw.Auth.Native.Seal do
               "config :macaw_auth, Macaw.Auth.Native: " <> message
     end
   end
+
+  # Checked before it is applied (#64): applying an undefined one raises
+  # `UndefinedFunctionError`, whose report prints the call, its arguments included.
+  defp defined?({module, function, args}),
+    do: Code.ensure_loaded?(module) and function_exported?(module, function, length(args))
 
   # The function's name, never its arguments: they may hold a secret.
   defp describe({module, function, args}),

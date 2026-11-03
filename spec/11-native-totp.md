@@ -140,8 +140,13 @@ a refused ticket counts nothing; five wrong codes on an owed ticket count 5 on {
 **A key fault is loud, and a value, never a wrong code** (#21). It is **logged as an error,** `"macaw_auth: the second factor is unavailable: "` and the fault, naming the fault and **never the key**, and answered **`{:error, :second_factor_unavailable}`** by `enroll_begin/3`, `open_ticket/3`, `enrollment/2`, `enroll_confirm/3` and `verify/3`, and through them by the backend's second-factor calls ([01 §2.7](01-contract.md#auth-backend-verify), [§2.10](01-contract.md#auth-backend-enroll)), never as `:invalid_code` or `:invalid_ticket` and never a raise on a request. `Macaw.Auth.Native.Seal.key/1` answers the key as a value; `Seal.key!/1`, its twin, raises `Macaw.Auth.Native.SealingKeyError` with the same words for a host that asks for the raise. The faults:
 - **a missing key** at first use, with the second factor optional (a policy that requires it refuses a missing key at boot, [05 §2](05-native-config.md#auth-native-config)): `"… sealing_key is not set; …"`;
 - **a function's result** that isn't a binary of 32 bytes: `"… sealing_key <Module>.<function>/<arity> did not return a binary of at least 32 bytes"` (its arguments are never shown: they may hold a secret);
+- **a function that isn't defined** (its module not loaded, or no function of that name and arity): `"… sealing_key <Module>.<function>/<arity> is not defined"`, checked before it is called (#64), since calling it would raise a report printing the call and its arguments. A function that is defined and raises is the host's code failing, and raises: the host passes the function a name to look up, never the secret itself;
 - **a short literal key** would be raised too, but the configuration already refuses it ([05 §2](05-native-config.md#auth-native-config));
 - **a stored secret that doesn't unseal** with the configured key: `"a stored TOTP secret does not unseal with the configured sealing_key: the key has changed since it was sealed, or the row was altered"`. An operator's fault, not a wrong code: logged as an error, so it is seen, rather than every enrolled user being silently told their code was wrong.
+
+```test:seal-key-undefined
+Seal.key of an undefined module's function, of an undefined function, and of a defined function at the wrong arity is {:error, "sealing_key <Module>.<function>/1 is not defined"}; reading the configuration (load) answers the same, prefixed, as a value, never a raise; neither holds the argument
+```
 
 The secret leaves `Macaw.Auth.Native.Totp` only from `enroll_begin/3` and `enrollment/2`, for the enrollment page; between the pages it travels only sealed, inside the ticket (§3.1).
 

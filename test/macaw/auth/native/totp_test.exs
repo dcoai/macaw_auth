@@ -348,8 +348,21 @@ defmodule Macaw.Auth.Native.TotpTest do
                assert Native.enroll_begin(user!()) == {:error, :second_factor_unavailable}
              end) =~ "sealing_key Macaw.Auth.Native.TotpTest.key/1 did not return"
 
+      # An undefined function at use: a value, logged naming it, never its argument (#64).
+      configure!(sealing_key: {NoSuch.KeyModule, :key, ["argument-secret"]})
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Native.enroll_begin(user!()) == {:error, :second_factor_unavailable}
+        end)
+
+      assert log =~ "sealing_key NoSuch.KeyModule.key/1 is not defined"
+      refute log =~ "argument-secret"
+
       # Its twin still raises, for a host that asks by name.
-      assert_raise SealingKeyError, ~r/sealing_key is not set/, fn -> Seal.key!(nil) end
+      assert_raise SealingKeyError, ~r/sealing_key must be at least 32 bytes/, fn ->
+        Seal.key!("short")
+      end
 
       configure!(sealing_key: {__MODULE__, :key, [Base.encode64(@key)]})
       assert {:ok, _} = Native.enroll_begin(user!())
