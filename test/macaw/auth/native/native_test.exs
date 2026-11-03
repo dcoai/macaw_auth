@@ -41,6 +41,20 @@ defmodule Macaw.Auth.NativeTest do
     end)
   end
 
+  @tag verifies: "hasher-bcrypt-2y-sign-in"
+  test "a user whose row holds PHP's $2y$ hash signs in, and the row is rewritten as $2b$ (#26)" do
+    configure!(hasher: Macaw.Auth.Native.Hasher.Bcrypt)
+    <<"$2b$", rest::binary>> = Macaw.Auth.Native.Hasher.Bcrypt.hash("from php")
+
+    row =
+      Repo.insert!(%UserRecord{username: "php", source: "local", hashed_password: "$2y$" <> rest})
+
+    assert {:error, :invalid_credentials} = sign_in("php", "from php!")
+    assert {:ok, %User{username: "php"}} = sign_in("php", "from php")
+    assert "$2b$" <> _ = Repo.get!(UserRecord, row.id).hashed_password
+    assert {:ok, %User{}} = sign_in("php", "from php")
+  end
+
   describe "the sections of spec 05" do
     @tag verifies: "auth-native"
     test "the native backend implements every backend callback, its sessions those of Sessions" do

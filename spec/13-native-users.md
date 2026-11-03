@@ -10,7 +10,7 @@ A host administers the native backend's users without writing code for it: its f
 - `Macaw.Auth.Native.disable_user/1`: sets `disabled_at`, so sign-in is refused (`:disabled` to someone with the right password, [05 §1.1](05-native-config.md#auth-native-refusal)) and each session at its next look-up, so open pages leave at their next re-check ([09 §4](09-native-sessions.md#auth-sessions-disabled)). **A user already disabled keeps when it was first done.** `{:ok, record}` or `{:error, :not_found}`;
 - `Macaw.Auth.Native.enable_user/1`: clears `disabled_at`; `{:ok, record}` or `{:error, :not_found}`;
 - `Macaw.Auth.Native.delete_user/2`: **every session of theirs revoked** (reason `:user_deleted`), **then the row deleted,** local or directory; its sessions and recovery codes go with it by the schema's cascade ([12](12-native-migrations.md)), as does any row of the host's that references it with `on_delete: :delete_all`. Signing in as them is then **refused as an unknown user's is** (`:invalid_credentials`, [05 §1.1](05-native-config.md#auth-native-refusal)). `{:ok, record}`, the row as it was, or `{:error, :not_found}`, also when another deletion took the row between the look-up and the delete. **A directory user deleted is made again** at their next sign-in the directory accepts ([06 §4](06-native-sources.md#auth-provision)): to keep them out, remove them from the directory, or disable them. It is the administrator's way to remove a user, so a host never deletes the row with its own repo, which would skip the revocation's push and couple the host to the table;
-- `Macaw.Auth.Native.set_password/3`: **a local user's** new password, hashed with the configured hasher, and **every session of theirs revoked** (reason `:password_changed`), so whoever held the old password is signed out. `{:error, :not_local}` for a directory user, whose password the directory checks and is never set here; `{:error, :no_password}` for nil or `""`; `{:error, :not_found}`;
+- `Macaw.Auth.Native.set_password/3`: **a local user's** new password, hashed with the configured hasher, and **every session of theirs revoked** (reason `:password_changed`), so whoever held the old password is signed out. `{:error, :not_local}` for a directory user, whose password the directory checks and is never set here; `{:error, :no_password}` for nil or `""`; **`{:error, :password_nul | :password_too_long}`** for a password the hasher can't hold whole ([08 §1](08-native-hashers.md#auth-hasher-behavior)), the stored hash untouched; `{:error, :not_found}`;
 - `Macaw.Auth.Native.set_roles/2`: **a local user's** roles replaced, a list of non-empty strings (`{:error, :invalid_roles}` otherwise). `{:error, :not_local}` for a directory user, whose roles are re-derived from the directory at each sign-in ([06 §4](06-native-sources.md#auth-provision)); `{:error, :not_found}`.
 
 A user is local when their `source` is the configured `Password` source's name (`"local"` when none is configured), as `create_user/1` makes them.
@@ -35,6 +35,10 @@ set_password("frank", new) refuses the old password and accepts the new; frank's
 
 ```test:users-set-password-refused
 set_password of a directory user is {:error, :not_local}, their hash still nil; of "" and nil {:error, :no_password}; of nobody {:error, :not_found}
+```
+
+```test:users-password-fault
+create_user with "abc\0zzz" or 75 bytes under bcrypt is a changeset error on :password, no row; bootstrap says "password: must be at most 72 bytes …"; set_password is {:error, :password_nul} or {:error, :password_too_long}, the hash untouched, and the password command says "the password must be …"; under argon2 the long one is set, a NUL still refused
 ```
 
 ```test:users-set-roles

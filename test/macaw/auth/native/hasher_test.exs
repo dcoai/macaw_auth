@@ -66,11 +66,45 @@ defmodule Macaw.Auth.Native.HasherTest do
     assert Hasher.check(Macaw.Auth.Test.CountingHasher) == :ok
   end
 
+  @tag verifies: "hasher-bcrypt-2y"
+  test "a $2y$ hash, PHP's, verifies as the $2b$ it is, and only with its password (#26)" do
+    <<"$2b$", rest::binary>> = Bcrypt.hash("from php")
+    php = "$2y$" <> rest
+
+    assert Bcrypt.verify("from php", php)
+    refute Bcrypt.verify("from php!", php)
+    assert Hasher.verify(Bcrypt, "from php", php)
+    assert Hasher.needs_rehash?(Bcrypt, php)
+  end
+
+  @tag verifies: "hasher-password-fault"
+  test "a NUL byte is refused for every hasher; past max_bytes, for bcrypt only (#26)" do
+    for hasher <- [Bcrypt, Argon2] do
+      assert Hasher.password_fault(hasher, "abc\0zzz") == {:error, :password_nul}
+      assert Hasher.password_fault(hasher, String.duplicate("a", 72)) == :ok
+      assert Hasher.words(:password_nul, hasher) == "must not contain a NUL byte"
+    end
+
+    long = String.duplicate("a", 72) <> "XYZ"
+    assert Hasher.password_fault(Bcrypt, long) == {:error, :password_too_long}
+    assert Hasher.password_fault(Argon2, long) == :ok
+    # Bytes, not characters: 25 three-byte characters are 75 bytes.
+    assert Hasher.password_fault(Bcrypt, String.duplicate("€", 25)) ==
+             {:error, :password_too_long}
+
+    assert Hasher.words(:password_too_long, Bcrypt) ==
+             "must be at most 72 bytes (Macaw.Auth.Native.Hasher.Bcrypt reads no more)"
+
+    # What bcrypt would otherwise do: both of these verify.
+    assert Elixir.Bcrypt.verify_pass(long, Bcrypt.hash(String.duplicate("a", 72)))
+    assert Elixir.Bcrypt.verify_pass("abc\0zzz", Bcrypt.hash("abc"))
+  end
+
   @tag verifies: "hasher-check-each-callback"
   test "every callback is required: a module lacking any one of them is refused" do
     {:docs_v1, _, _, _, _, _, docs} = Code.fetch_docs(Hasher)
     callbacks = for {{:callback, name, arity}, _, _, _, _} <- docs, do: {name, arity}
-    assert length(callbacks) == 5
+    assert length(callbacks) == 6
 
     for {name, arity} = lacking <- callbacks do
       module = Module.concat(__MODULE__, "Lacking#{name}#{arity}")
@@ -134,9 +168,11 @@ defmodule Macaw.Auth.Native.HasherTest do
     end
 
     @tag verifies: "auth-hasher-behavior"
-    test "the five callbacks; each implementation is compiled with its library; check/1's answers" do
+    test "the six callbacks; each implementation is compiled with its library; check/1's answers" do
       assert Enum.sort(Hasher.behaviour_info(:callbacks)) ==
-               [hash: 1, needs_rehash?: 1, no_user_verify: 0, owns?: 1, verify: 2]
+               [hash: 1, max_bytes: 0, needs_rehash?: 1, no_user_verify: 0, owns?: 1, verify: 2]
+
+      assert {Bcrypt.max_bytes(), Argon2.max_bytes()} == {72, :infinity}
 
       # Compiled exactly when its library is (both are, in this suite).
       assert Code.ensure_loaded?(Bcrypt) == Code.ensure_loaded?(Elixir.Bcrypt)
@@ -165,7 +201,9 @@ defmodule Macaw.Auth.Native.HasherTest do
       refute Bcrypt.owns?("$2x$" <> rest)
 
       # The cost is the two digits after the second $; a hash it can't read needs a rehash.
-      refute Bcrypt.needs_rehash?("$2y$" <> rest)
+      # A $2y$ hash is rewritten as $2b$ at its first sign-in (#26).
+      refute Bcrypt.needs_rehash?("$2a$" <> rest)
+      assert Bcrypt.needs_rehash?("$2y$" <> rest)
       assert Bcrypt.needs_rehash?(String.replace(bcrypt, "$04$", "$12$"))
       assert Bcrypt.needs_rehash?("$2b$garbage")
 

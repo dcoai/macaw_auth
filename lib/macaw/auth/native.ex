@@ -65,7 +65,7 @@ defmodule Macaw.Auth.Native do
 
   import Ecto.Query, only: [order_by: 2, where: 2]
 
-  alias Macaw.Auth.Native.{Config, Sessions, Source, Throttle, Totp, UserRecord}
+  alias Macaw.Auth.Native.{Config, Hasher, Sessions, Source, Throttle, Totp, UserRecord}
   alias Macaw.Auth.User
 
   @doc """
@@ -363,19 +363,32 @@ defmodule Macaw.Auth.Native do
   Makes a local user (`:username`, `:password`, and optionally
   `:display_name`, `:roles`, `:must_change_password`, `:extra`), the
   password hashed with the configured hasher: `{:ok, record}` or
-  `{:error, changeset}`.
+  `{:error, changeset}`. A password the hasher can't hold whole
+  (`Macaw.Auth.Native.Hasher.password_fault/2`) is an error on
+  `:password`, nothing hashed or stored.
   """
   @spec create_user(map()) :: {:ok, UserRecord.t()} | {:error, Ecto.Changeset.t()}
   def create_user(%{password: password} = attrs) when is_binary(password) and password != "" do
     config = Config.get()
+    attrs = Map.delete(attrs, :password)
 
-    %UserRecord{}
-    |> UserRecord.changeset(
-      attrs
-      |> Map.delete(:password)
-      |> Map.merge(%{hashed_password: config.hasher.hash(password), source: local_name(config)})
-    )
-    |> config.repo.insert()
+    case Hasher.password_fault(config.hasher, password) do
+      :ok ->
+        %UserRecord{}
+        |> UserRecord.changeset(
+          Map.merge(attrs, %{
+            hashed_password: config.hasher.hash(password),
+            source: local_name(config)
+          })
+        )
+        |> config.repo.insert()
+
+      {:error, fault} ->
+        %UserRecord{}
+        |> UserRecord.changeset(attrs)
+        |> Ecto.Changeset.add_error(:password, Hasher.words(fault, config.hasher), fault: fault)
+        |> Ecto.Changeset.apply_action(:insert)
+    end
   end
 
   defp local_name(config),
@@ -510,8 +523,10 @@ defmodule Macaw.Auth.Native do
   Replaces a local user's password, hashed with the configured hasher, and
   revokes every session of theirs (reason `:password_changed`), so whoever
   held the old one is signed out. `{:ok, record}`, or `{:error, :not_found
-  | :not_local | :no_password}`: a directory user's password is the
-  directory's, and is never set here.
+  | :not_local | :no_password | :password_nul | :password_too_long}`: a
+  directory user's password is the directory's, and is never set here; a
+  password the hasher can't hold whole is refused
+  (`Macaw.Auth.Native.Hasher.password_fault/2`).
 
   Option `:announce` (default `true`): tell the user's open pages, which
   disconnect (`Macaw.Auth.announce_revoked/2`). A process that is not the
@@ -520,13 +535,15 @@ defmodule Macaw.Auth.Native do
   re-check.
   """
   @spec set_password(String.t(), term(), keyword()) ::
-          {:ok, UserRecord.t()} | {:error, :not_found | :not_local | :no_password}
+          {:ok, UserRecord.t()}
+          | {:error, :not_found | :not_local | :no_password | :password_nul | :password_too_long}
   def set_password(username, password, opts \\ []) do
     config = Config.get()
 
     with {:ok, record} <- fetch_user(username),
          :ok <- local(config, record),
          :ok <- if(filled?(password), do: :ok, else: {:error, :no_password}),
+         :ok <- Hasher.password_fault(config.hasher, password),
          {:ok, record} <- update(record, %{hashed_password: config.hasher.hash(password)}) do
       :ok = Sessions.revoke_all(record.id, :password_changed, opts)
       {:ok, record}

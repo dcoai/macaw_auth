@@ -30,6 +30,9 @@ if Code.ensure_loaded?(Argon2) do
     @impl true
     def owns?(hash), do: String.starts_with?(hash, "$argon2")
 
+    @impl true
+    def max_bytes, do: :infinity
+
     defp expected do
       type = Enum.at(~w(argon2d argon2i argon2id), setting(:argon2_type, 2))
 

@@ -3,6 +3,7 @@ defmodule Macaw.Auth.Native.UserCommandsTest do
 
   import ExUnit.CaptureIO
 
+  alias Macaw.Auth.Native
   alias Macaw.Auth.Native.{Config, Release, UserCommands, UserRecord}
   alias Mix.Tasks.MacawAuth.User, as: UserTask
 
@@ -14,6 +15,39 @@ defmodule Macaw.Auth.Native.UserCommandsTest do
   end
 
   defp run(words, password \\ nil), do: UserCommands.run(words, password, @opts)
+
+  @tag verifies: "users-password-fault"
+  test "a password holding NUL, or past the hasher's bytes, is refused as a value, nothing stored (#26)" do
+    long = String.duplicate("a", 72) <> "XYZ"
+    words = "must be at most 72 bytes (Macaw.Auth.Native.Hasher.Bcrypt reads no more)"
+
+    # create_user: an error on :password, no row.
+    assert {:error, nul} = Native.create_user(%{username: "nul", password: "abc\0zzz"})
+    assert {"must not contain a NUL byte", [fault: :password_nul]} = nul.errors[:password]
+    assert {:error, too_long} = Native.create_user(%{username: "long", password: long})
+    assert {^words, [fault: :password_too_long]} = too_long.errors[:password]
+    assert Repo.aggregate(UserRecord, :count) == 0
+
+    # The first admin, through the command line: the changeset's words.
+    assert UserCommands.bootstrap(["root", "--role", "admin"], long, @opts) ==
+             {:error, "password: " <> words}
+
+    # set_password: the fault, the stored hash untouched.
+    carol = local_user!("carol", "old pw")
+    assert Native.set_password("carol", "a\0b", announce: false) == {:error, :password_nul}
+    assert Native.set_password("carol", long, announce: false) == {:error, :password_too_long}
+    assert Repo.get!(UserRecord, carol.id).hashed_password == carol.hashed_password
+    assert run(["password", "carol"], long) == {:error, "the password " <> words}
+
+    # Argon2 reads every byte: the long one is accepted; a NUL still isn't.
+    configure!(
+      hasher: Macaw.Auth.Native.Hasher.Argon2,
+      sealing_key: :crypto.strong_rand_bytes(32)
+    )
+
+    assert {:ok, _} = Native.set_password("carol", long, announce: false)
+    assert Native.set_password("carol", "a\0b", announce: false) == {:error, :password_nul}
+  end
 
   # Each section's own text, beside the hints inside it.
   describe "the sections of spec 13" do

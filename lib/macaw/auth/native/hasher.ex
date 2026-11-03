@@ -22,6 +22,12 @@ defmodule Macaw.Auth.Native.Hasher do
   **No enumeration.** `no_user_verify/0` spends a verification's time and
   returns false, so refusing an unknown user takes as long as refusing a
   wrong password.
+
+  **What a password may hold** (`password_fault/2`, #26): never a NUL byte,
+  for any hasher (bcrypt stops reading at one, so `"abc\0zzz"` would be
+  `"abc"`), and at most the hasher's `max_bytes/0` (bcrypt reads 72 and
+  ignores the rest; argon2 has no limit). A password breaking either is
+  refused when it is set, never silently shortened.
   """
 
   @doc "A new hash of `password`, with the configured parameters."
@@ -38,6 +44,9 @@ defmodule Macaw.Auth.Native.Hasher do
 
   @doc "Whether `hash` is one of this algorithm's (by its prefix)."
   @callback owns?(hash :: String.t()) :: boolean()
+
+  @doc "The most bytes of a password this algorithm reads, or `:infinity`."
+  @callback max_bytes() :: pos_integer() | :infinity
 
   @known [Macaw.Auth.Native.Hasher.Bcrypt, Macaw.Auth.Native.Hasher.Argon2]
 
@@ -90,6 +99,33 @@ defmodule Macaw.Auth.Native.Hasher do
   end
 
   def verify(configured, _password, nil), do: configured.no_user_verify()
+
+  @doc """
+  Whether `password` may be set under `hasher`: `:ok`, or `{:error,
+  :password_nul}` for a NUL byte, `{:error, :password_too_long}` past the
+  hasher's `max_bytes/0`.
+  """
+  @spec password_fault(module(), String.t()) ::
+          :ok | {:error, :password_nul | :password_too_long}
+  def password_fault(hasher, password) when is_binary(password) do
+    cond do
+      String.contains?(password, <<0>>) ->
+        {:error, :password_nul}
+
+      hasher.max_bytes() != :infinity and byte_size(password) > hasher.max_bytes() ->
+        {:error, :password_too_long}
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc "A password fault (`password_fault/2`) as a person reads it."
+  @spec words(:password_nul | :password_too_long, module()) :: String.t()
+  def words(:password_nul, _hasher), do: "must not contain a NUL byte"
+
+  def words(:password_too_long, hasher),
+    do: "must be at most #{hasher.max_bytes()} bytes (#{inspect(hasher)} reads no more)"
 
   @doc "Whether `hash` should be replaced by a `configured` one."
   @spec needs_rehash?(module(), String.t()) :: boolean()

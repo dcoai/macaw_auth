@@ -9,12 +9,19 @@ How `Macaw.Auth.Native` hashes passwords: a behavior with two implementations, b
 - `verify(password, hash)`: whether they match, in constant time;
 - `no_user_verify()`: spends a verification's time and returns false, so refusing an unknown user takes as long as refusing a wrong password;
 - `needs_rehash?(hash)`: whether one of this algorithm's hashes was made with other parameters than now;
-- `owns?(hash)`: whether a hash is this algorithm's, by its prefix.
+- `owns?(hash)`: whether a hash is this algorithm's, by its prefix;
+- `max_bytes()`: the most bytes of a password the algorithm reads (72 for bcrypt), or `:infinity` (argon2).
+
+**What a password may hold** (`Macaw.Auth.Native.Hasher.password_fault/2`, #26): `:ok`, or **`{:error, :password_nul}`** for a NUL byte, under every hasher (bcrypt stops reading at one, so `"abc\0zzz"` would verify as `"abc"`), or **`{:error, :password_too_long}`** past the hasher's `max_bytes/0`, counted in bytes (bcrypt ignores what follows its 72nd, so two passwords sharing those would be one). `create_user/1` and `set_password/3` refuse either as a value ([13 §1](13-native-users.md#auth-users)), so a password is never silently shortened. `Macaw.Auth.Native.Hasher.words/2` words them: `"must not contain a NUL byte"`, `"must be at most 72 bytes (Macaw.Auth.Native.Hasher.Bcrypt reads no more)"`.
+
+```test:hasher-password-fault
+"abc\0zzz" is :password_nul under both hashers; 72 bytes is :ok; 75 bytes, or 25 three-byte characters, is :password_too_long under bcrypt and :ok under argon2; bcrypt itself would verify both
+```
 
 **Each library is an optional dependency, and each implementation is compiled only when its library is,** so a host carries only the NIF it chose.
 
 `Macaw.Auth.Native.Hasher.check/1` is how the configuration checks its `hasher` ([05 §2](05-native-config.md#auth-native-config)), so a missing library is refused when the configuration is read (at boot), never at the first sign-in:
-- **`:ok`** for a loaded module that exports **every callback of the behavior** (`hash/1`, `verify/2`, `no_user_verify/0`, `needs_rehash?/1`, `owns?/1`), so a module that only hashes is refused at boot, not at the first sign-in that needs the rest;
+- **`:ok`** for a loaded module that exports **every callback of the behavior** (`hash/1`, `verify/2`, `no_user_verify/0`, `needs_rehash?/1`, `owns?/1`, `max_bytes/0`), so a module that only hashes is refused at boot, not at the first sign-in that needs the rest;
 - **`Bcrypt` or `Argon2` without its library:** `"hasher: Macaw.Auth.Native.Hasher.Bcrypt needs its library; add {:bcrypt_elixir, \"~> 3.2\"} to the host's deps"` (argon2: `{:argon2_elixir, "~> 4.1"}`);
 - **any other module,** one missing a callback included: `"hasher: <module> is not a Macaw.Auth.Native.Hasher"`; **a non-module:** `"hasher: must be a module, got <value>"`.
 
@@ -27,13 +34,21 @@ a module defining only hash/1 is {:error, "hasher: <module> is not a Macaw.Auth.
 ```
 
 ```test:hasher-check-each-callback
-the behavior has five callbacks, and a module defining every one of them but one is refused, for each of the five
+the behavior has six callbacks, and a module defining every one of them but one is refused, for each of the six
 ```
 
 ## 2. The two algorithms {#auth-hasher-algorithms}
 
-- **`Macaw.Auth.Native.Hasher.Bcrypt`** (`bcrypt_elixir`): it owns hashes beginning `$2a$`, `$2b$` or `$2y$`. Its cost is bcrypt_elixir's own setting, `config :bcrypt_elixir, log_rounds:` (default 12); a hash at another cost (the two digits after the second `$`), or one it can't read, needs a rehash.
+- **`Macaw.Auth.Native.Hasher.Bcrypt`** (`bcrypt_elixir`): it owns hashes beginning `$2a$`, `$2b$` or `$2y$`. **A `$2y$` hash** (PHP's, the same algorithm as `$2b$`, which bcrypt_elixir doesn't read) **is verified as `$2b$`** and needs a rehash, so its row is rewritten as `$2b$` at the user's first sign-in (#26). Its cost is bcrypt_elixir's own setting, `config :bcrypt_elixir, log_rounds:` (default 12); a hash at another cost (the two digits after the second `$`), or one it can't read, needs a rehash.
 - **`Macaw.Auth.Native.Hasher.Argon2`** (`argon2_elixir`): it owns hashes beginning `$argon2`. Its parameters are argon2_elixir's own settings (`argon2_type` default 2, argon2id; `m_cost` 16, so `m=65536`; `t_cost` 3; `parallelism` 4); a hash whose type or `m=…,t=…,p=…` differ, or one it can't read, needs a rehash.
+
+```test:hasher-bcrypt-2y
+a $2y$ hash of "from php" verifies "from php" and not "from php!", by Bcrypt and by Hasher.verify/3, and needs a rehash
+```
+
+```test:hasher-bcrypt-2y-sign-in
+a row holding a $2y$ hash refuses a wrong password, signs in with the right one, and is then $2b$, still signing in
+```
 
 ```test:hasher-own
 for each algorithm: a hash of "secret" is owned, verifies "secret", not "other", needs no rehash, and no_user_verify/0 is false; neither owns the other's hash

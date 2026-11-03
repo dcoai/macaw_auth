@@ -41,6 +41,9 @@ defmodule Macaw.Auth.Test.CountingHasher do
   @impl true
   def owns?(hash), do: Bcrypt.owns?(hash)
 
+  @impl true
+  def max_bytes, do: Bcrypt.max_bytes()
+
   @doc """
   The hasher work `fun` does: every call it makes, in order. Calls made
   before `fun` runs are discarded first, so the list is `fun`'s alone.

@@ -27,7 +27,7 @@ defmodule Macaw.Auth.Native.UserCommands do
   """
 
   alias Macaw.Auth.Native
-  alias Macaw.Auth.Native.{Config, UserRecord}
+  alias Macaw.Auth.Native.{Config, Hasher, UserRecord}
 
   @usage "list | add NAME --role R [--role R…] | disable NAME | enable NAME | " <>
            "delete NAME | password NAME | roles NAME R… | reset-second-factor NAME"
@@ -186,9 +186,17 @@ defmodule Macaw.Auth.Native.UserCommands do
 
   defp command({:password, name}, password, opts) do
     case Native.set_password(name, password, announce: Keyword.get(opts, :announce, true)) do
-      {:ok, record} -> {:ok, [%{ok: true, password_set: record.username}]}
-      {:error, :no_password} -> {:error, no_password(opts)}
-      other -> answer(other, name, :password)
+      {:ok, record} ->
+        {:ok, [%{ok: true, password_set: record.username}]}
+
+      {:error, :no_password} ->
+        {:error, no_password(opts)}
+
+      {:error, fault} when fault in [:password_nul, :password_too_long] ->
+        {:error, "the password " <> Hasher.words(fault, Config.get().hasher)}
+
+      other ->
+        answer(other, name, :password)
     end
   end
 
