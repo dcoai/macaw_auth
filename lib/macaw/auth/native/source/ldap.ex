@@ -539,8 +539,15 @@ defmodule Macaw.Auth.Native.Source.Ldap do
     "searched #{search.base_dn} for #{filter} #{as}"
   end
 
+  # The id as the column stores it, lower-case hex of its bytes, so a binary objectGUID
+  # never puts raw bytes on the operator's terminal (#14).
+  defp id_spelling(nil), do: "absent, the DN is used"
+
+  defp id_spelling(id),
+    do: "#{Macaw.Auth.Native.ExternalId.encode(id)} (as stored: hex of its bytes)"
+
   defp describe_entry(source, entry) do
-    "id (#{source.id_attr}): #{first(entry, source.id_attr) || "absent, the DN is used"}; " <>
+    "id (#{source.id_attr}): #{id_spelling(first(entry, source.id_attr))}; " <>
       "username: #{first(entry, source.username_attr)}; email: #{first(entry, source.email_attr)}; " <>
       "display name: #{first(entry, source.display_name_attr)}"
   end

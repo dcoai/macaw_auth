@@ -80,6 +80,51 @@ defmodule Macaw.Auth.Native.ExternalIdTest do
     assert {:error, :invalid_username} = Ldap.authenticate(ldap(port), "two", "two-pw", [])
   end
 
+  @tag verifies: "provision-absent-attributes"
+  test "an attribute the directory no longer returns keeps the stored value; one it returns replaces it (#14)" do
+    full = %{
+      "uid" => ["ann"],
+      "entryUUID" => ["n-1"],
+      "mail" => ["ann@example.test"],
+      "cn" => ["Ann"]
+    }
+
+    port = FakeLdap.start(%{binds: %{dn("ann") => "ann-pw"}, entries: %{dn("ann") => full}})
+    configure!(sources: [source(port)])
+    assert {:ok, _} = Native.authenticate(%{username: "ann", password: "ann-pw"})
+
+    # The directory now returns no mail and no cn (an ACL hides them, say).
+    bare = Map.drop(full, ["mail", "cn"])
+    port = FakeLdap.start(%{binds: %{dn("ann") => "ann-pw"}, entries: %{dn("ann") => bare}})
+    configure!(sources: [source(port)])
+    assert {:ok, _} = Native.authenticate(%{username: "ann", password: "ann-pw"})
+
+    ann = Repo.get_by!(UserRecord, username: "ann")
+    assert ann.extra["email"] == "ann@example.test"
+    assert ann.display_name == "Ann"
+
+    # One it returns replaces the stored value.
+    moved = Map.merge(full, %{"mail" => ["ann@new.test"], "cn" => ["Ann B"]})
+    port = FakeLdap.start(%{binds: %{dn("ann") => "ann-pw"}, entries: %{dn("ann") => moved}})
+    configure!(sources: [source(port)])
+    assert {:ok, _} = Native.authenticate(%{username: "ann", password: "ann-pw"})
+    ann = Repo.get_by!(UserRecord, username: "ann")
+    assert {ann.extra["email"], ann.display_name} == {"ann@new.test", "Ann B"}
+  end
+
+  @tag verifies: "ldap-check-id-spelling"
+  test "ldap.check's diagnosis prints a binary id in its stored spelling, never raw bytes (#14)" do
+    port = FakeLdap.start(directory())
+    steps = Ldap.diagnose(ldap(port, %{id_attr: "objectGUID"}), "gus", "gus-pw")
+    assert {_, :ok, said} = Enum.find(steps, fn {step, _, _} -> step == "read attributes" end)
+
+    assert said =~
+             "id (objectGUID): 1234567800ff10019abcdef00708090a (as stored: hex of its bytes)"
+
+    refute said =~ @guid
+    assert String.printable?(said)
+  end
+
   @tag verifies: "external-id-spelling"
   test "printable and binary ids are both stored as lower-case hex, and read back as given" do
     port = FakeLdap.start(directory())

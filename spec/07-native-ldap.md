@@ -323,6 +323,12 @@ diagnose(nas, "alice", "alice-password") gives the nine steps all :ok, TLS "Star
 diagnose of a direct-bind source with groups bind_dn cn=svc gives ten steps all :ok, "bind for the groups" "bound as cn=svc,…" between "username" and "groups", roles "admin", and neither password in the result; a wrong service password ends at "bind for the groups"; without the account there is no such step
 ```
 
+**An id is printed as stored** (#14): the `read attributes` step names the `id_attr` value in its column's spelling, lower-case hex of its bytes (`Macaw.Auth.Native.ExternalId`), so a binary `objectGUID` never puts raw bytes on the terminal.
+
+```test:ldap-check-id-spelling
+the diagnosis of a user whose objectGUID is sixteen raw bytes says id (objectGUID): <hex> (as stored: hex of its bytes), printable, never the raw bytes
+```
+
 ```test:ldap-check-task
 the task with MACAW_AUTH_CHECK_PASSWORD unset raises naming the variable; with an unknown source name, raises listing the configured LDAP sources; with one argument, raises the usage
 ```

@@ -112,14 +112,19 @@ defmodule Macaw.Auth.Native.Provision do
     {:error, :identity_changed}
   end
 
-  # A changeset of a row that loaded can only fail through a bug: raised.
+  # A changeset of a row that loaded can only fail through a bug: raised. An attribute
+  # the directory didn't return (nil) keeps the stored value: only present attributes
+  # replace, so a partial or access-limited read never erases data (#14). Roles are the
+  # directory's word whatever it says, as they decide access.
   defp refresh(repo, record, attrs) do
+    given = for {k, v} <- Map.get(attrs, :extra, %{}), v != nil, into: %{}, do: {k, v}
+
     {:ok,
      record
      |> UserRecord.changeset(%{
-       display_name: attrs[:display_name],
+       display_name: attrs[:display_name] || record.display_name,
        roles: attrs.roles,
-       extra: Map.merge(record.extra || %{}, Map.get(attrs, :extra, %{}))
+       extra: Map.merge(record.extra || %{}, given)
      })
      |> Ecto.Changeset.put_change(:external_id, attrs[:external_id])
      |> repo.update!()}
