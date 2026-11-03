@@ -65,7 +65,7 @@ defmodule Macaw.Auth.Live do
     mount(session, socket, {:authorize_unresolved, action, resource, params, socket})
   end
 
-  defp fetch(session), do: Auth.fetch(session[Macaw.Auth.Plug.token_key()], touch: false)
+  defp fetch(session), do: Auth.fetch_by_id(session[Macaw.Auth.Plug.session_key()], touch: false)
 
   defp mount(session, socket, guard) do
     case session |> fetch() |> admit(guard) do

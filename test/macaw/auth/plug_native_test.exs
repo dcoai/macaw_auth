@@ -36,7 +36,7 @@ defmodule Macaw.Auth.PlugNativeTest do
     {:ok, token, _} = Auth.create_session(user)
 
     %{conn(:get, "/login/second-factor") | remote_ip: ip}
-    |> init_test_session(%{AuthPlug.token_key() => token})
+    |> init_test_session(%{AuthPlug.session_key() => id_of(token)})
     |> AuthPlug.fetch_current_user([])
   end
 
@@ -141,6 +141,15 @@ defmodule Macaw.Auth.PlugNativeTest do
 
       assert AuthPlug.verify_second_factor(throttled, code.()) ==
                {:error, :throttled, throttled}
+    end
+  end
+
+  # A token as the Plug session keys it now (#30): its session id, by the token; a
+  # token that resolves to none passes as it is, an id no session has.
+  defp id_of(token) do
+    case Auth.fetch(token, touch: false) do
+      {:ok, _user, session} -> session.id
+      _refused -> token
     end
   end
 end

@@ -17,14 +17,14 @@ pipeline :signed_in do
 end
 ```
 
-- **`fetch_session` comes first:** the token is kept in the session.
+- **`fetch_session` comes first:** the signed-in session's id is kept in the session.
 - **`Macaw.Plug.ClientIp` runs before these,** so a session records, and the throttle counts, the client's address, not a proxy's ([macaw_plug 01 §4](https://github.com/dcoai/macaw_plug/blob/main/spec/01-client-ip.md#plug-client-ip-call)).
 - **`fetch_flash` runs before `require_role/2` and `authorize/2`,** or their refusal goes home without saying why (§4).
 
 ## 1. The session keys {#auth-plug-keys}
 
 Five keys of the Plug session:
-- **`"macaw_auth_token"`**, the session's token (`Macaw.Auth.Plug.token_key/0` gives it, for hosts that pass it to LiveView's session, where the hooks read it ([03 §1](03-live.md#auth-live-mount-user)));
+- **`"macaw_auth_session"`**, the signed-in session's **id, never its token** (`Macaw.Auth.Plug.session_key/0` gives it; the hooks read it from LiveView's session, [03 §1](03-live.md#auth-live-mount-user)). The session cookie is signed, so the id can't be forged there, and a LiveView page, whose token carries the Plug session signed but readable in its HTML, then holds only the id, which is no bearer (#30). The bearer token lives only in the remember cookie (§10), `http_only`;
 - **`"macaw_auth_return_to"`**, the path a signed-out visitor was going to (§3.1);
 - **`"macaw_auth_enrollment_ticket"`** and **`"macaw_auth_enrollment_remember"`**, while a user who owes enrollment holds no session: the enrollment ticket (sealed bytes, [01 §2.10](01-contract.md#auth-backend-enroll)) and whether sign-in asked to remember the browser, put by `log_in/3` (§7.3) and gone once `enroll_second_factor/2` starts the session (§8.1);
 - **`"live_socket_id"`**, the session's socket id, `"macaw_auth_sessions:<session id>"` (`Macaw.Auth.live_socket_id/1`), put at sign-in (§7) and when a remembered session is restored (§10.2). Phoenix reads it under this name and names the session's LiveView sockets by it, so a revocation can disconnect them ([01 §6](01-contract.md#auth-revocation)).
@@ -32,19 +32,19 @@ Five keys of the Plug session:
 Nothing else of the session is the library's. Besides the session, the library owns one cookie, the remember cookie (§10).
 
 ```test:plug-token-key
-token_key/0 is "macaw_auth_token", and fetch_current_user/2 reads the token from that session key
+session_key/0 is "macaw_auth_session", and fetch_current_user/2 reads the session's id from that session key, never a token; after a remembered sign-in no Plug session value is the remember cookie's token
 ```
 
 ## 2. Fetching the current user {#auth-plug-fetch}
 
-`Macaw.Auth.Plug.fetch_current_user/2` resolves the session's token with `Macaw.Auth.fetch/2` and **`touch: true`** (a request records the session's use, [01 §2.3](01-contract.md#auth-backend-fetch)), and assigns:
+`Macaw.Auth.Plug.fetch_current_user/2` resolves the session's id with `Macaw.Auth.fetch_by_id/2` and **`touch: true`** (a request records the session's use, [01 §2.3](01-contract.md#auth-backend-fetch)), and assigns:
 - **signed in:** `:current_user` (the `%Macaw.Auth.User{}`), `:current_session` (the `%Macaw.Auth.Session{}`) and `:pending_step` (`Macaw.Auth.pending_step/2`, [01 §4](01-contract.md#auth-steps));
-- **otherwise** (no token, or one refused for any reason): all three nil, and **the token is deleted from the session,** so a revoked, expired or disabled session's cookie stops carrying it.
+- **otherwise** (no id, or one refused for any reason): all three nil, and **the id is deleted from the session,** so a revoked, expired or disabled session's cookie stops carrying it.
 
-**Only when the session holds no token** is the remember cookie read (§10.2); a session token, live or refused, is never second-guessed by the cookie.
+**Only when the session holds no id** is the remember cookie read (§10.2); a session's id, live or refused, is never second-guessed by the cookie.
 
 ```test:plug-fetch
-a session holding a live token assigns its user, session and a nil pending step; one holding a revoked token assigns three nils and loses "macaw_auth_token"
+a session holding a live session's id assigns its user, session and a nil pending step; one holding a revoked one assigns three nils and loses "macaw_auth_session"
 ```
 
 ## 3. Requiring sign-in {#auth-plug-require-authenticated}
@@ -163,7 +163,7 @@ a signed-in request to /login is sent home; a signed-out one passes unhalted
 `Macaw.Auth.Plug.log_in/3` (`conn`, `user`, `opts`) signs in a user who passed `Macaw.Auth.authenticate/2`. **A user who owes enrollment** (`second_factor: :required`) **gets no session** (§7.3); any other user's session:
 1. **creates the session** (`Macaw.Auth.create_session/2`) with `:remote_ip` (the conn's, as a string) and `:user_agent` (the first `user-agent` header), which `opts` may override or add to (every option but `:remember` goes to `create_session/2`);
 2. **renews the session** (`configure_session(renew: true)`, a new session id, so a fixated one is useless) **and clears it,** keeping only the return path;
-3. **stores the token** under `"macaw_auth_token"`, and **the session's `live_socket_id`** under `"live_socket_id"` (§1);
+3. **stores the session's id** under `"macaw_auth_session"` (never its token, §1), and **the session's `live_socket_id`** under `"live_socket_id"`;
 4. with **`remember: true`**, **sets the remember cookie** (§10); without it, deletes a remember cookie the browser sent, so an older session's cookie can't outlive this sign-in;
 5. assigns `:current_user`, `:current_session` and `:pending_step`;
 6. **continues** (§7.1).
@@ -171,13 +171,13 @@ a signed-in request to /login is sent home; a signed-out one passes unhalted
 **When the backend refuses the session** (`{:error, :invalid}`: the user was deleted since signing in, [01 §2.2](01-contract.md#auth-backend-create-session)), the sign-in fails cleanly instead: an error flash, **`"You could not be signed in."`**, when the pipeline ran `fetch_flash` (without it, no message), and a redirect to `path(:sign_in)`, halted. **Nothing else is touched:** no token or `live_socket_id` is put in the session, the session is neither renewed nor cleared, no remember cookie is set or deleted, whatever `remember:` says, and `:current_user`, `:current_session` and `:pending_step` are left as they were. It never raises.
 
 ```test:plug-log-in-refused
-log_in(remember: true) of a user the memory backend deleted, after fetch_flash, is halted with 302 to the sign-in path and the error flash "You could not be signed in."; the session holds no token and no "live_socket_id", no remember cookie is set, and the user has no session; without fetch_flash, the same, with no :flash assigned
+log_in(remember: true) of a user the memory backend deleted, after fetch_flash, is halted with 302 to the sign-in path and the error flash "You could not be signed in."; the session holds no session id and no "live_socket_id", no remember cookie is set, and the user has no session; without fetch_flash, the same, with no :flash assigned
 ```
 
 `Macaw.Auth.Plug.log_out/1` revokes the current session, if there is one, through `Macaw.Auth.revoke/2` (so its open pages disconnect, and with `:endpoint` its LiveView sockets, [01 §6](01-contract.md#auth-revocation)), renews and clears the session, **deletes the remember cookie** when the browser sent one, and redirects to `path(:sign_in)`, halted.
 
 ```test:plug-log-in
-log_in renews the session (plug_session_info :renew), stores a token that Macaw.Auth.fetch/1 resolves, and redirects to the remembered "/reports"
+log_in renews the session (plug_session_info :renew), stores a session id that Macaw.Auth.fetch_by_id/2 resolves, and redirects to the remembered "/reports"
 ```
 
 ```test:plug-live-socket-id
@@ -185,7 +185,7 @@ log_in puts "live_socket_id" = "macaw_auth_sessions:<the new session's id>" in t
 ```
 
 ```test:plug-log-out-cookie
-log_out of a request carrying a remember cookie answers with that cookie deleted (max_age 0), and the session's token no longer resolves
+log_out of a request carrying a remember cookie answers with that cookie deleted (max_age 0), and the session's id no longer resolves
 ```
 
 ```test:plug-log-in-step
@@ -320,7 +320,7 @@ log_in without remember: sets no live remember cookie; from a browser that sent 
 ### 10.2 Reading it {#auth-plug-remember-read}
 
 `fetch_current_user/2` reads the cookie **only when the session holds no token** (§2):
-- **a token that resolves:** the request is signed in as that session, **the session is renewed** (a new session id) and **the token put back** under `"macaw_auth_token"`, with the session's `"live_socket_id"` (§1), and **the cookie is set again** with a fresh `max_age`, so a browser in use keeps it;
+- **a token that resolves:** the request is signed in as that session, **the Plug session is renewed** (a new session id) **and cleared**, and **the signed-in session's id put in** under `"macaw_auth_session"`, with its `"live_socket_id"` (§1), and **the cookie is set again** with a fresh `max_age`, so a browser in use keeps it;
 - **a token refused** for any reason (revoked, expired, disabled): signed out, and **the cookie is deleted.** So **a revoked session's cookie is dead:** revocation deletes the session, and its token no longer resolves, whoever revoked it;
 - **an unsigned, forged or absent cookie:** signed out, as with no token.
 

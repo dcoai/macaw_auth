@@ -12,7 +12,7 @@ defmodule Macaw.Auth.LiveTest do
   end
 
   defp socket, do: %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}, flash: %{}}}
-  defp session(token), do: %{Macaw.Auth.Plug.token_key() => token}
+  defp session(token), do: %{Macaw.Auth.Plug.session_key() => id_of(token)}
 
   defp mounted(hook, token) do
     {:cont, socket} = Live.on_mount(hook, %{}, session(token), socket())
@@ -265,7 +265,7 @@ defmodule Macaw.Auth.LiveTest do
       do: for(%{id: id} <- socket.private.lifecycle.handle_info, do: id)
 
     @tag verifies: "auth-live"
-    test "no mount, by any hook, moves the session's last use; the token is read at token_key/0" do
+    test "no mount, by any hook, moves the session's last use; the session id is read at session_key/0" do
       Application.put_env(:macaw_auth, :authorizer, Macaw.Auth.Test.Authorizer)
       {admin, _} = Mem.user!(%{roles: ["admin"]})
       {:ok, token, user_session} = Auth.create_session(admin)
@@ -279,7 +279,12 @@ defmodule Macaw.Auth.LiveTest do
             {:authorize, :manage}
           ] do
         assert {:cont, s} =
-                 Live.on_mount(hook, %{}, %{Macaw.Auth.Plug.token_key() => token}, socket())
+                 Live.on_mount(
+                   hook,
+                   %{},
+                   %{Macaw.Auth.Plug.session_key() => id_of(token)},
+                   socket()
+                 )
 
         assert s.assigns.current_user.id == admin.id
       end
@@ -477,6 +482,15 @@ defmodule Macaw.Auth.LiveTest do
             42
           ],
           do: assert(Live.handle_guard(message, s) == {:cont, s})
+    end
+  end
+
+  # A token as the Plug session keys it now (#30): its session id, by the token; a
+  # token that resolves to none passes as it is, an id no session has.
+  defp id_of(token) do
+    case Auth.fetch(token, touch: false) do
+      {:ok, _user, session} -> session.id
+      _refused -> token
     end
   end
 end

@@ -264,7 +264,7 @@ with :pubsub naming a started Phoenix.PubSub, a subscribed process receives the 
 
 ### 7.2 The session {#auth-session}
 
-`Macaw.Auth.Session`, one signed-in session. **The client holds only its token;** an open page holds its `id`, never the token, and re-checks by id.
+`Macaw.Auth.Session`, one signed-in session. **The client holds only its token, in the remember cookie;** the Plug session holds the session's `id` (signed, so unforgeable there), and so does an open page, whose LiveView token carries the Plug session: never the token, and it re-checks by id (#30).
 
 | Field | Meaning | Default |
 |---|---|---|

@@ -71,7 +71,7 @@ defmodule Macaw.Auth.Plug do
 
   alias Macaw.Auth
 
-  @token_key "macaw_auth_token"
+  @session_key "macaw_auth_session"
   @remember_cookie "_macaw_auth_remember"
   @return_key "macaw_auth_return_to"
   @ticket_key "macaw_auth_enrollment_ticket"
@@ -80,11 +80,14 @@ defmodule Macaw.Auth.Plug do
   @doc """
   Assigns the signed-in user, session and pending step, or nils.
 
-  The token is the session's; only when the session has none is it read
-  from the remember cookie, and then, if it resolves, put back into the
-  session (renewed, with the session's `live_socket_id`) and the cookie
-  re-issued for another idle limit. A refused token is deleted from the
-  session, and a refused remembered one from the cookie too.
+  The Plug session holds the signed-in session's **id**, never its token
+  (#30): the session cookie is signed, so the id can't be forged there, and a
+  LiveView page, whose token carries the Plug session signed but readable,
+  then holds only the id, which is no bearer. Only when the Plug session
+  holds none is the remember cookie's token read, and then, if it resolves,
+  the session renewed and cleared, its id and `live_socket_id` put in, and
+  the cookie re-issued for another idle limit. A refused id is deleted from
+  the session, and a refused remembered token from the cookie too.
 
   When the backend records the session's use on this request (its touch,
   at most its interval), a remember cookie the browser sent for this
@@ -93,43 +96,48 @@ defmodule Macaw.Auth.Plug do
   browser that sent none never gets one here.
   """
   def fetch_current_user(conn, _opts) do
-    {conn, token, source} = token(conn)
     now = DateTime.utc_now()
 
-    case {Auth.fetch(token, touch: true, now: now), source} do
-      {{:ok, user, session}, :session} ->
+    case current(conn, now) do
+      {conn, {:ok, user, session}, :session} ->
         conn
-        |> refresh_remember_cookie(token, touched?(session, now))
+        |> refresh_remember_cookie(session, touched?(session, now))
         |> signed_in(user, session)
 
-      {{:ok, user, session}, :cookie} ->
+      {conn, {:ok, user, session}, {:cookie, token}} ->
         conn
         |> configure_session(renew: true)
-        |> put_session(@token_key, token)
+        |> clear_session()
+        |> put_session(@session_key, session.id)
         |> put_session(:live_socket_id, Auth.live_socket_id(session.id))
         |> put_remember_cookie(token)
         |> signed_in(user, session)
 
-      {{:error, _}, :cookie} ->
+      {conn, {:error, _}, {:cookie, _token}} ->
         conn |> delete_remember_cookie() |> signed_out()
 
-      {{:error, _}, _none_or_session} ->
-        conn |> delete_session(@token_key) |> signed_out()
+      {conn, {:error, _}, _none_or_session} ->
+        conn |> delete_session(@session_key) |> signed_out()
     end
   end
 
-  defp token(conn) do
-    case get_session(conn, @token_key) do
+  # The session this request carries: by the id in the Plug session, else by
+  # the remember cookie's token.
+  defp current(conn, now) do
+    case get_session(conn, @session_key) do
       nil ->
         conn = fetch_cookies(conn, signed: [remember_cookie()])
 
         case conn.cookies[remember_cookie()] do
-          token when is_binary(token) -> {conn, token, :cookie}
-          _ -> {conn, nil, :none}
+          token when is_binary(token) ->
+            {conn, Auth.fetch(token, touch: true, now: now), {:cookie, token}}
+
+          _ ->
+            {conn, {:error, :invalid}, :none}
         end
 
-      token ->
-        {conn, token, :session}
+      id ->
+        {conn, Auth.fetch_by_id(id, touch: true, now: now), :session}
     end
   end
 
@@ -138,16 +146,20 @@ defmodule Macaw.Auth.Plug do
   defp touched?(%{last_used_at: %DateTime{} = used}, now), do: DateTime.compare(used, now) == :eq
   defp touched?(_session, _now), do: false
 
-  # Only a browser that opted in, and only for this session's own token.
-  defp refresh_remember_cookie(conn, token, true = _touched) do
+  # Only a browser that opted in, and only with this session's own token: the
+  # cookie's token resolves to this very session (one lookup, and only when
+  # the backend touched the session on this request).
+  defp refresh_remember_cookie(conn, session, true = _touched) do
     conn = fetch_cookies(conn, signed: [remember_cookie()])
+    token = conn.cookies[remember_cookie()]
 
-    if conn.cookies[remember_cookie()] == token,
-      do: put_remember_cookie(conn, token),
-      else: conn
+    case is_binary(token) and Auth.fetch(token, touch: false) do
+      {:ok, _user, %{id: id}} when id == session.id -> put_remember_cookie(conn, token)
+      _other -> conn
+    end
   end
 
-  defp refresh_remember_cookie(conn, _token, false), do: conn
+  defp refresh_remember_cookie(conn, _session, false), do: conn
 
   defp signed_in(conn, user, session) do
     conn
@@ -341,14 +353,15 @@ defmodule Macaw.Auth.Plug do
     do: conn |> start(user, token, session, remember) |> continue()
 
   # The session, started: renewed and cleared but for the return path (an
-  # enrollment ticket goes with the rest), the token and socket id stored.
+  # enrollment ticket goes with the rest), the session's id and socket id
+  # stored, never its token.
   defp start(conn, user, token, session, remember) do
     return_to = get_session(conn, @return_key)
 
     conn
     |> configure_session(renew: true)
     |> clear_session()
-    |> put_session(@token_key, token)
+    |> put_session(@session_key, session.id)
     |> put_session(:live_socket_id, Auth.live_socket_id(session.id))
     |> keep_return(return_to)
     |> remember(remember, token)
@@ -595,8 +608,11 @@ defmodule Macaw.Auth.Plug do
     end
   end
 
-  @doc "The session key holding the token, for hosts that need it (LiveView's session)."
-  def token_key, do: @token_key
+  @doc """
+  The Plug session key holding the signed-in session's id (never its token,
+  #30), for hosts that need it: the hooks read it from LiveView's session.
+  """
+  def session_key, do: @session_key
 
   defp remember_return(%Plug.Conn{method: "GET"} = conn) do
     path =

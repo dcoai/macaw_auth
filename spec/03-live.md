@@ -1,6 +1,6 @@
 # 03 — LiveView hooks {#auth-live}
 
-`Macaw.Auth.Live` is the LiveView side of the contract: `on_mount` hooks for a router's `live_session`, which read the session's token from the LiveView session (the key `Macaw.Auth.Plug.token_key/0`, [02 §1](02-plugs.md#auth-plug-keys)) and guard an open page. It is always compiled: `phoenix_live_view` is a required dependency.
+`Macaw.Auth.Live` is the LiveView side of the contract: `on_mount` hooks for a router's `live_session`, which read the signed-in session's id from the LiveView session (the key `Macaw.Auth.Plug.session_key/0`, [02 §1](02-plugs.md#auth-plug-keys)) and resolve it with `Macaw.Auth.fetch_by_id/2`; the page never holds the token (#30), and guard an open page. It is always compiled: `phoenix_live_view` is a required dependency.
 
 ```elixir
 live_session :signed_in, on_mount: [{Macaw.Auth.Live, :require_authenticated}] do
@@ -21,7 +21,7 @@ end
 
 ## 1. Mounting the current user {#auth-live-mount-user}
 
-`Macaw.Auth.Live.on_mount(:mount_current_user, params, session, socket)` only assigns, and always continues: `:current_user` and `:current_session` from the token, or both nil when there is none or it is refused. It neither redirects nor guards the page, and assigns no `:pending_step`.
+`Macaw.Auth.Live.on_mount(:mount_current_user, params, session, socket)` only assigns, and always continues: `:current_user` and `:current_session` from the session's id, or both nil when there is none or it is refused. It neither redirects nor guards the page, and assigns no `:pending_step`.
 
 ```test:live-mount-user
 :mount_current_user with a live token continues with the user and session assigned; with no token, it continues with both nil
@@ -29,7 +29,7 @@ end
 
 ## 2. Guarded pages {#auth-live-guarded}
 
-`on_mount(:require_authenticated, …)`, `on_mount({:require_role, roles}, …)` and `on_mount({:authorize, action}, …)` (or `{:authorize, action, opts}`) resolve the token, then, in order:
+`on_mount(:require_authenticated, …)`, `on_mount({:require_role, roles}, …)` and `on_mount({:authorize, action}, …)` (or `{:authorize, action, opts}`) resolve the session's id, then, in order:
 1. **no session** (none, revoked, expired, disabled): halt, redirecting to `path(:sign_in)`;
 2. **a step owed** (`Macaw.Auth.pending_step/2`): halt, redirecting to that step's page. A LiveView page is never a step's page;
 3. **`{:require_role, roles}` and the user has none of `roles`** (membership only): halt, redirecting to `path(:home)`, without a flash;

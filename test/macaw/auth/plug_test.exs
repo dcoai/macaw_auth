@@ -46,7 +46,7 @@ defmodule Macaw.Auth.PlugTest do
 
   defp signed_in(user, path) do
     {:ok, token, _} = Auth.create_session(user)
-    request(path, %{AuthPlug.token_key() => token})
+    request(path, %{AuthPlug.session_key() => id_of(token)})
   end
 
   defp location(conn), do: conn |> get_resp_header("location") |> List.first()
@@ -86,7 +86,7 @@ defmodule Macaw.Auth.PlugTest do
   test "a session owing a second factor reaches only that step and sign-out" do
     {user, _} = Mem.user!(%{second_factor: :enrolled})
     {:ok, token, _} = Auth.create_session(user)
-    session = %{AuthPlug.token_key() => token}
+    session = %{AuthPlug.session_key() => id_of(token)}
 
     conn = request("/reports", session) |> AuthPlug.require_authenticated([])
     assert location(conn) == "/login/totp"
@@ -193,7 +193,7 @@ defmodule Macaw.Auth.PlugTest do
 
     assert location(conn) == "/reports"
     assert conn.private[:plug_session_info] == :renew
-    assert {:ok, _, _} = Auth.fetch(get_session(conn, AuthPlug.token_key()))
+    assert {:ok, _, _} = Auth.fetch_by_id(get_session(conn, AuthPlug.session_key()))
   end
 
   @tag verifies: "plug-log-in-step"
@@ -209,7 +209,7 @@ defmodule Macaw.Auth.PlugTest do
     {:ok, token, _} = Auth.create_session(user)
 
     conn =
-      request("/password", %{AuthPlug.token_key() => token})
+      request("/password", %{AuthPlug.session_key() => id_of(token)})
       |> AuthPlug.complete_step(:password_change)
 
     assert location(conn) == "/home"
@@ -218,7 +218,7 @@ defmodule Macaw.Auth.PlugTest do
     # #23: no host-facing call marks the second factor passed without a code.
     {enrolled, _} = Mem.user!(%{second_factor: :enrolled})
     {:ok, token, session} = Auth.create_session(enrolled)
-    conn = request("/login/totp", %{AuthPlug.token_key() => token})
+    conn = request("/login/totp", %{AuthPlug.session_key() => id_of(token)})
 
     assert_raise FunctionClauseError, fn -> AuthPlug.complete_step(conn, :second_factor) end
     assert_raise FunctionClauseError, fn -> Auth.complete_step(session.id, :second_factor) end
@@ -229,14 +229,14 @@ defmodule Macaw.Auth.PlugTest do
   test "complete_step of a session revoked meanwhile logs out" do
     {user, _} = Mem.user!(%{must_change_password: true})
     {:ok, token, session} = Auth.create_session(user)
-    conn = request("/password", %{AuthPlug.token_key() => token})
+    conn = request("/password", %{AuthPlug.session_key() => id_of(token)})
     :ok = Auth.revoke(session.id)
 
     conn = AuthPlug.complete_step(conn, :password_change)
     assert conn.halted
     assert conn.status == 302
     assert location(conn) == "/login"
-    assert get_session(conn, AuthPlug.token_key()) == nil
+    assert get_session(conn, AuthPlug.session_key()) == nil
   end
 
   @tag verifies: "plug-log-in-refused"
@@ -258,7 +258,7 @@ defmodule Macaw.Auth.PlugTest do
           assert(Phoenix.Flash.get(conn.assigns.flash, :error) == "You could not be signed in."),
         else: refute(Map.has_key?(conn.assigns, :flash))
 
-      assert get_session(conn, AuthPlug.token_key()) == nil
+      assert get_session(conn, AuthPlug.session_key()) == nil
       assert get_session(conn, "live_socket_id") == nil
       refute Map.has_key?(conn.resp_cookies, @remember)
       assert Auth.list_sessions(user.id) == []
@@ -272,7 +272,7 @@ defmodule Macaw.Auth.PlugTest do
     {:ok, user} = Auth.authenticate(creds)
     {:ok, token, _} = Auth.create_session(user)
 
-    session = %{AuthPlug.token_key() => token, "macaw_auth_return_to" => "/reports"}
+    session = %{AuthPlug.session_key() => id_of(token), "macaw_auth_return_to" => "/reports"}
     conn = request("/login/totp", session)
     assert conn.assigns.pending_step == :second_factor
 
@@ -290,7 +290,7 @@ defmodule Macaw.Auth.PlugTest do
     {:ok, user} = Auth.authenticate(creds)
     {:ok, token, _} = Auth.create_session(user)
 
-    conn = request("/login/totp", %{AuthPlug.token_key() => token})
+    conn = request("/login/totp", %{AuthPlug.session_key() => id_of(token)})
     assert {:error, :invalid_code, conn} = AuthPlug.verify_second_factor(conn, "not a code")
     refute conn.halted
     assert conn.assigns.pending_step == :second_factor
@@ -304,7 +304,7 @@ defmodule Macaw.Auth.PlugTest do
     {:ok, token, session} = Auth.create_session(user)
     :ok = Auth.subscribe(user.id)
 
-    conn = request("/logout", %{AuthPlug.token_key() => token}) |> AuthPlug.log_out()
+    conn = request("/logout", %{AuthPlug.session_key() => id_of(token)}) |> AuthPlug.log_out()
 
     assert conn.status == 302 and location(conn) == "/login"
     assert Auth.fetch(token) == {:error, :invalid}
@@ -334,7 +334,7 @@ defmodule Macaw.Auth.PlugTest do
       assert conn.private[:plug_session_info] == :renew
       assert is_binary(get_session(conn, "macaw_auth_enrollment_ticket"))
       assert get_session(conn, "macaw_auth_return_to") == "/reports"
-      assert get_session(conn, AuthPlug.token_key()) == nil
+      assert get_session(conn, AuthPlug.session_key()) == nil
       assert get_session(conn, "live_socket_id") == nil
       assert {conn.assigns.current_user, conn.assigns.current_session} == {nil, nil}
       assert Auth.list_sessions(user.id) == []
@@ -379,10 +379,10 @@ defmodule Macaw.Auth.PlugTest do
       assert conn.private[:plug_session_info] == :renew
       assert get_session(conn, "macaw_auth_enrollment_ticket") == nil
       assert get_session(conn, "macaw_auth_return_to") == "/reports"
-      token = get_session(conn, AuthPlug.token_key())
+      id = get_session(conn, AuthPlug.session_key())
 
       assert {:ok, %Auth.User{second_factor: :enrolled}, %{second_factor_passed: true} = session} =
-               Auth.fetch(token)
+               Auth.fetch_by_id(id)
 
       assert get_session(conn, "live_socket_id") == Auth.live_socket_id(session.id)
       assert conn.assigns.current_user.second_factor == :enrolled
@@ -424,10 +424,13 @@ defmodule Macaw.Auth.PlugTest do
       assert cookie.same_site == "Lax"
       assert cookie.secure == false
       # Signed with the secret key base, holding the session's token.
-      token = get_session(conn, AuthPlug.token_key())
+      id = get_session(conn, AuthPlug.session_key())
 
-      assert {:ok, ^token} =
+      assert {:ok, remembered} =
                Plug.Crypto.verify(@secret_key_base, @remember <> "_cookie", cookie.value)
+
+      # The cookie holds the session's token; the Plug session, its id (#30).
+      assert {:ok, _, %{id: ^id}} = Auth.fetch(remembered, touch: false)
     end
 
     @tag verifies: "plug-remember-secure"
@@ -526,14 +529,14 @@ defmodule Macaw.Auth.PlugTest do
     test "a session with no token is restored from the cookie, its token put back" do
       {user, _} = Mem.user!(%{})
       signed_in = request("/login") |> AuthPlug.log_in(user, remember: true)
-      token = get_session(signed_in, AuthPlug.token_key())
+      id = get_session(signed_in, AuthPlug.session_key())
       session = signed_in.assigns.current_session
 
       conn = next_request(signed_in, "/reports")
 
       assert conn.assigns.current_user.id == user.id
       assert conn.assigns.current_session.id == session.id
-      assert get_session(conn, AuthPlug.token_key()) == token
+      assert get_session(conn, AuthPlug.session_key()) == id
       assert get_session(conn, :live_socket_id) == "macaw_auth_sessions:#{session.id}"
     end
 
@@ -541,18 +544,21 @@ defmodule Macaw.Auth.PlugTest do
     test "a touch of a remembered session sets the cookie again, for a fresh idle limit" do
       {user, _} = Mem.user!(%{})
       signed_in = request("/login") |> AuthPlug.log_in(user, remember: true)
-      token = get_session(signed_in, AuthPlug.token_key())
+      id = get_session(signed_in, AuthPlug.session_key())
       :ok = Mem.age_session!(signed_in.assigns.current_session.id, 400)
 
-      conn = next_request(signed_in, "/reports", %{AuthPlug.token_key() => token})
+      conn = next_request(signed_in, "/reports", %{AuthPlug.session_key() => id})
 
       assert conn.assigns.current_user.id == user.id
       cookie = conn.resp_cookies[@remember]
       assert cookie.max_age == Mem.idle_seconds()
       assert cookie.http_only == true and cookie.same_site == "Lax" and cookie.secure == false
 
-      assert {:ok, ^token} =
+      assert {:ok, remembered} =
                Plug.Crypto.verify(@secret_key_base, @remember <> "_cookie", cookie.value)
+
+      # The cookie holds the session's token; the Plug session, its id (#30).
+      assert {:ok, _, %{id: ^id}} = Auth.fetch(remembered, touch: false)
     end
 
     @tag verifies: "plug-remember-no-touch"
@@ -560,9 +566,9 @@ defmodule Macaw.Auth.PlugTest do
       # No touch: the session isn't aged, so the request records no use.
       {user, _} = Mem.user!(%{})
       signed_in = request("/login") |> AuthPlug.log_in(user, remember: true)
-      token = get_session(signed_in, AuthPlug.token_key())
+      id = get_session(signed_in, AuthPlug.session_key())
 
-      conn = next_request(signed_in, "/reports", %{AuthPlug.token_key() => token})
+      conn = next_request(signed_in, "/reports", %{AuthPlug.session_key() => id})
 
       assert conn.assigns.current_user.id == user.id
       refute Map.has_key?(conn.resp_cookies, @remember)
@@ -572,7 +578,7 @@ defmodule Macaw.Auth.PlugTest do
       {:ok, plain_token, plain_session} = Auth.create_session(plain)
       :ok = Mem.age_session!(plain_session.id, 400)
 
-      conn = request("/reports", %{AuthPlug.token_key() => plain_token})
+      conn = request("/reports", %{AuthPlug.session_key() => id_of(plain_token)})
 
       assert conn.assigns.current_user.id == plain.id
       refute Map.has_key?(conn.resp_cookies, @remember)
@@ -582,7 +588,7 @@ defmodule Macaw.Auth.PlugTest do
       {:ok, other_token, other_session} = Auth.create_session(other)
       :ok = Mem.age_session!(other_session.id, 400)
 
-      conn = next_request(signed_in, "/reports", %{AuthPlug.token_key() => other_token})
+      conn = next_request(signed_in, "/reports", %{AuthPlug.session_key() => id_of(other_token)})
 
       assert conn.assigns.current_user.id == other.id
       refute Map.has_key?(conn.resp_cookies, @remember)
@@ -595,7 +601,7 @@ defmodule Macaw.Auth.PlugTest do
       signed_in = request("/login") |> AuthPlug.log_in(remembered, remember: true)
       {:ok, other_token, _} = Auth.create_session(other)
 
-      conn = next_request(signed_in, "/reports", %{AuthPlug.token_key() => other_token})
+      conn = next_request(signed_in, "/reports", %{AuthPlug.session_key() => id_of(other_token)})
       assert conn.assigns.current_user.id == other.id
     end
 
@@ -607,7 +613,7 @@ defmodule Macaw.Auth.PlugTest do
 
       conn = next_request(signed_in, "/reports")
       assert conn.assigns.current_user == nil
-      assert get_session(conn, AuthPlug.token_key()) == nil
+      assert get_session(conn, AuthPlug.session_key()) == nil
       assert conn.resp_cookies[@remember].max_age == 0
     end
 
@@ -633,7 +639,9 @@ defmodule Macaw.Auth.PlugTest do
 
       conn = next_request(signed_in, "/logout") |> AuthPlug.log_out()
       assert conn.resp_cookies[@remember].max_age == 0
-      assert Auth.fetch(get_session(signed_in, AuthPlug.token_key())) == {:error, :invalid}
+
+      assert Auth.fetch_by_id(get_session(signed_in, AuthPlug.session_key())) ==
+               {:error, :invalid}
     end
 
     @tag verifies: "plug-remember-name"
@@ -787,13 +795,32 @@ defmodule Macaw.Auth.PlugTest do
   end
 
   @tag verifies: "plug-token-key"
-  test "the token is read from the session key token_key/0 names" do
-    assert AuthPlug.token_key() == "macaw_auth_token"
+  test "the session's id, never its token, is read from the key session_key/0 names (#30)" do
+    assert AuthPlug.session_key() == "macaw_auth_session"
     {user, _} = Mem.user!(%{})
-    {:ok, token, _} = Auth.create_session(user)
+    {:ok, token, session} = Auth.create_session(user)
 
-    assert request("/", %{"macaw_auth_token" => token}).assigns.current_user.id == user.id
-    assert request("/", %{"token" => token}).assigns.current_user == nil
+    assert request("/", %{"macaw_auth_session" => session.id}).assigns.current_user.id == user.id
+    assert request("/", %{"session" => session.id}).assigns.current_user == nil
+
+    # After a remembered sign-in, nothing in the Plug session (what a LiveView page's
+    # token carries) is the bearer token the remember cookie holds.
+    signed = request("/login") |> AuthPlug.log_in(user, remember: true)
+
+    {:ok, bearer} =
+      Plug.Crypto.verify(
+        @secret_key_base,
+        @remember <> "_cookie",
+        signed.resp_cookies[@remember].value
+      )
+
+    assert {:ok, _, _} = Auth.fetch(bearer, touch: false)
+    refute bearer in Map.values(get_session(signed))
+    assert get_session(signed, "macaw_auth_session") == signed.assigns.current_session.id
+
+    # A token where the id belongs is no session: the Plug session never holds a bearer.
+    assert request("/", %{"macaw_auth_session" => token}).assigns.current_user == nil
+    assert request("/", %{"macaw_auth_token" => token}).assigns.current_user == nil
   end
 
   @tag verifies: "plug-fetch"
@@ -801,18 +828,18 @@ defmodule Macaw.Auth.PlugTest do
     {user, _} = Mem.user!(%{})
     {:ok, token, session} = Auth.create_session(user)
 
-    conn = request("/", %{AuthPlug.token_key() => token})
+    conn = request("/", %{AuthPlug.session_key() => id_of(token)})
     assert conn.assigns.current_user.id == user.id
     assert conn.assigns.current_session.id == session.id
     assert conn.assigns.pending_step == nil
 
     :ok = Auth.revoke(session.id)
-    conn = request("/", %{AuthPlug.token_key() => token})
+    conn = request("/", %{AuthPlug.session_key() => id_of(token)})
 
     assert {conn.assigns.current_user, conn.assigns.current_session, conn.assigns.pending_step} ==
              {nil, nil, nil}
 
-    assert get_session(conn, AuthPlug.token_key()) == nil
+    assert get_session(conn, AuthPlug.session_key()) == nil
   end
 
   # A resource function that must never be called.
@@ -841,8 +868,8 @@ defmodule Macaw.Auth.PlugTest do
       assert conn.assigns.current_session.remote_ip == "198.51.100.9"
 
       # With fetch_flash first, a refusal says why; without it, it goes home silently.
-      token = get_session(conn, AuthPlug.token_key())
-      session = %{AuthPlug.token_key() => token}
+      id = get_session(conn, AuthPlug.session_key())
+      session = %{AuthPlug.session_key() => id}
 
       said =
         request("/admin", session)
@@ -872,7 +899,7 @@ defmodule Macaw.Auth.PlugTest do
       id = conn.assigns.current_session.id
 
       assert get_session(conn) == %{
-               "macaw_auth_token" => get_session(conn, AuthPlug.token_key()),
+               "macaw_auth_session" => get_session(conn, AuthPlug.session_key()),
                "live_socket_id" => "macaw_auth_sessions:#{id}"
              }
 
@@ -882,7 +909,7 @@ defmodule Macaw.Auth.PlugTest do
       restored = next_request(conn, "/reports")
 
       assert get_session(restored) == %{
-               "macaw_auth_token" => get_session(conn, AuthPlug.token_key()),
+               "macaw_auth_session" => get_session(conn, AuthPlug.session_key()),
                "live_socket_id" => "macaw_auth_sessions:#{id}"
              }
     end
@@ -894,7 +921,7 @@ defmodule Macaw.Auth.PlugTest do
       :ok = Mem.age_session!(session.id, 400)
 
       # touch: true: the request records the session's use.
-      conn = request("/", %{AuthPlug.token_key() => token})
+      conn = request("/", %{AuthPlug.session_key() => id_of(token)})
       assert DateTime.diff(DateTime.utc_now(), conn.assigns.current_session.last_used_at) < 5
 
       # Expired, disabled, garbage: three nils, and the token leaves the session.
@@ -907,12 +934,12 @@ defmodule Macaw.Auth.PlugTest do
       :ok = Mem.disable!(disabled)
 
       for refused <- [idle_token, disabled_token, :crypto.strong_rand_bytes(32)] do
-        conn = request("/", %{AuthPlug.token_key() => refused})
+        conn = request("/", %{AuthPlug.session_key() => id_of(refused)})
 
         assert {conn.assigns.current_user, conn.assigns.current_session,
                 conn.assigns.pending_step} == {nil, nil, nil}
 
-        assert get_session(conn, AuthPlug.token_key()) == nil
+        assert get_session(conn, AuthPlug.session_key()) == nil
       end
     end
 
@@ -920,7 +947,7 @@ defmodule Macaw.Auth.PlugTest do
     test "a session owing a step passes only at exactly the step's page or sign-out" do
       {user, _} = Mem.user!(%{second_factor: :enrolled})
       {:ok, token, _} = Auth.create_session(user)
-      session = %{AuthPlug.token_key() => token}
+      session = %{AuthPlug.session_key() => id_of(token)}
 
       for path <- ["/login/totp/", "/login/totp/x", "/logout/now", "/", "/login"] do
         conn = request(path, session) |> AuthPlug.require_authenticated([])
@@ -1071,11 +1098,11 @@ defmodule Macaw.Auth.PlugTest do
       remembered = request("/login") |> AuthPlug.log_in(user, remember: true)
       {gone, _} = Mem.user!(%{})
       :ok = Mem.delete!(gone)
-      token = get_session(remembered, AuthPlug.token_key())
+      id = get_session(remembered, AuthPlug.session_key())
 
       before =
         next_request(remembered, "/login", %{
-          AuthPlug.token_key() => token,
+          AuthPlug.session_key() => id,
           "macaw_auth_return_to" => "/reports"
         })
 
@@ -1097,7 +1124,8 @@ defmodule Macaw.Auth.PlugTest do
       {:ok, token, _} = Auth.create_session(user)
 
       conn =
-        request("/logout", %{AuthPlug.token_key() => token, "other" => 1}) |> AuthPlug.log_out()
+        request("/logout", %{AuthPlug.session_key() => id_of(token), "other" => 1})
+        |> AuthPlug.log_out()
 
       assert conn.private[:plug_session_info] == :renew
       assert get_session(conn) == %{}
@@ -1117,7 +1145,10 @@ defmodule Macaw.Auth.PlugTest do
       {:ok, token, _} = Auth.create_session(owing)
 
       conn =
-        request("/login", %{AuthPlug.token_key() => token, "macaw_auth_return_to" => "/reports"})
+        request("/login", %{
+          AuthPlug.session_key() => id_of(token),
+          "macaw_auth_return_to" => "/reports"
+        })
         |> AuthPlug.continue()
 
       assert conn.halted
@@ -1127,14 +1158,17 @@ defmodule Macaw.Auth.PlugTest do
       {:ok, token, _} = Auth.create_session(user)
 
       conn =
-        request("/login", %{AuthPlug.token_key() => token, "macaw_auth_return_to" => "/reports"})
+        request("/login", %{
+          AuthPlug.session_key() => id_of(token),
+          "macaw_auth_return_to" => "/reports"
+        })
         |> AuthPlug.continue()
 
       assert conn.halted
       assert location(conn) == "/reports"
       assert get_session(conn, "macaw_auth_return_to") == nil
 
-      conn = request("/login", %{AuthPlug.token_key() => token}) |> AuthPlug.continue()
+      conn = request("/login", %{AuthPlug.session_key() => id_of(token)}) |> AuthPlug.continue()
       assert conn.halted
       assert location(conn) == "/home"
     end
@@ -1143,7 +1177,7 @@ defmodule Macaw.Auth.PlugTest do
     test "complete_step re-reads the session and goes on; a session that no longer resolves is logged out" do
       {user, _} = Mem.user!(%{must_change_password: true})
       {:ok, token, _} = Auth.create_session(user)
-      session = %{AuthPlug.token_key() => token, "macaw_auth_return_to" => "/reports"}
+      session = %{AuthPlug.session_key() => id_of(token), "macaw_auth_return_to" => "/reports"}
 
       conn = request("/password", session)
       assert conn.assigns.pending_step == :password_change
@@ -1156,13 +1190,13 @@ defmodule Macaw.Auth.PlugTest do
       # The step is recorded, but the session no longer resolves (its user disabled).
       {disabled, _} = Mem.user!(%{must_change_password: true})
       {:ok, token, _} = Auth.create_session(disabled)
-      conn = request("/password", %{AuthPlug.token_key() => token})
+      conn = request("/password", %{AuthPlug.session_key() => id_of(token)})
       :ok = Mem.disable!(disabled)
 
       conn = AuthPlug.complete_step(conn, :password_change)
       assert conn.halted
       assert location(conn) == "/login"
-      assert get_session(conn, AuthPlug.token_key()) == nil
+      assert get_session(conn, AuthPlug.session_key()) == nil
     end
 
     @tag verifies: "auth-plug-site-path"
@@ -1186,7 +1220,7 @@ defmodule Macaw.Auth.PlugTest do
 
       {user, _} = Mem.user!(%{})
       {:ok, token, _} = Auth.create_session(user)
-      signed = %{AuthPlug.token_key() => token}
+      signed = %{AuthPlug.session_key() => id_of(token)}
 
       for conn <- [
             request("/reports") |> AuthPlug.require_authenticated([]),
@@ -1216,8 +1250,10 @@ defmodule Macaw.Auth.PlugTest do
     test "the cookie never holds the bare token, and an altered one is ignored as absent" do
       {user, _} = Mem.user!(%{})
       signed_in = request("/login") |> AuthPlug.log_in(user, remember: true)
-      token = get_session(signed_in, AuthPlug.token_key())
+      id = get_session(signed_in, AuthPlug.session_key())
       value = signed_in.resp_cookies[@remember].value
+      {:ok, token} = Plug.Crypto.verify(@secret_key_base, @remember <> "_cookie", value)
+      assert {:ok, _, %{id: ^id}} = Auth.fetch(token, touch: false)
 
       refute value == token
       refute value =~ Base.url_encode64(token, padding: false)
@@ -1236,22 +1272,25 @@ defmodule Macaw.Auth.PlugTest do
         |> fetch()
 
       assert conn.assigns.current_user == nil
-      assert get_session(conn, AuthPlug.token_key()) == nil
+      assert get_session(conn, AuthPlug.session_key()) == nil
     end
 
     @tag verifies: "auth-plug-remember-read"
     test "a restored session is renewed and its cookie set again; a refused one's cookie is deleted" do
       {user, _} = Mem.user!(%{})
       signed_in = request("/login") |> AuthPlug.log_in(user, remember: true)
-      token = get_session(signed_in, AuthPlug.token_key())
+      id = get_session(signed_in, AuthPlug.session_key())
 
       restored = next_request(signed_in, "/reports")
       assert restored.private[:plug_session_info] == :renew
       cookie = restored.resp_cookies[@remember]
       assert cookie.max_age == Mem.idle_seconds()
 
-      assert {:ok, ^token} =
+      assert {:ok, remembered} =
                Plug.Crypto.verify(@secret_key_base, @remember <> "_cookie", cookie.value)
+
+      # The cookie holds the session's token; the Plug session, its id (#30).
+      assert {:ok, _, %{id: ^id}} = Auth.fetch(remembered, touch: false)
 
       # Its user disabled: the cookie is dead, and deleted.
       :ok = Mem.disable!(user)
@@ -1288,6 +1327,15 @@ defmodule Macaw.Auth.PlugTest do
         assert Map.keys(conn.resp_cookies) == [@remember]
         assert conn.resp_cookies[@remember].secure == secure
       end
+    end
+  end
+
+  # A token as the Plug session keys it now (#30): its session id, by the token; a
+  # token that resolves to none passes as it is, an id no session has.
+  defp id_of(token) do
+    case Auth.fetch(token, touch: false) do
+      {:ok, _user, session} -> session.id
+      _refused -> token
     end
   end
 end
