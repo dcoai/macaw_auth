@@ -171,6 +171,87 @@ defmodule Macaw.Auth.UntrustedInputTest do
     end
   end
 
+  @tag verifies: "config-source-shapes"
+  test "a source may be a keyword list; any other non-map is refused by its shape, its secret never printed (#63)" do
+    ldap = [
+      type: :ldap,
+      name: "nas",
+      host: "ldap",
+      ssl: false,
+      allow_plaintext: true,
+      search: %{base_dn: "dc=x", bind_dn: "cn=svc", bind_password: "s3cret-bind"}
+    ]
+
+    # A keyword list parses as its map does, and string-keyed pairs too.
+    assert Config.parse([repo: Repo, sources: [ldap]], env: %{}) ==
+             Config.parse([repo: Repo, sources: [Map.new(ldap)]], env: %{})
+
+    pairs = for {k, v} <- ldap, do: {Atom.to_string(k), v}
+    assert {:ok, _} = Config.parse([repo: Repo, sources: [pairs]], env: %{})
+
+    for {bad, shape} <- [
+          {List.to_tuple(ldap), "a tuple"},
+          {[{:type, :ldap}, "s3cret-bind"], "a list"},
+          {"s3cret-bind", "a string"},
+          {7, "an integer"},
+          {:password, "an atom"},
+          {[], "a list"}
+        ] do
+      assert {:error, message} = Config.parse([repo: Repo, sources: [bad]], env: %{})
+      assert message == "sources: each source must be a map or a keyword list, got #{shape}"
+      refute message =~ "s3cret"
+    end
+
+    assert Config.parse([repo: Repo, sources: [ldap ++ [name: "other"]]], env: %{}) ==
+             {:error, "sources: a source gives one of its keys twice"}
+  end
+
+  @tag verifies: "config-fault-secrets"
+  property "no configuration fault holds a source's secret, whatever its shape (#63)" do
+    marker = "MARKER-s3cret-#{System.unique_integer([:positive])}"
+
+    # The secret itself, or a value holding it. (A `{:file, path}`'s path is no secret:
+    # a fault names it, spec 05 §2, as it names an `{:env, VAR}`'s variable.)
+    secret =
+      one_of([
+        constant(marker),
+        constant({:env, "X"}),
+        map(junk(), &[&1, marker]),
+        map(junk(), &{&1, marker}),
+        map(junk(), &%{&1 => marker})
+      ])
+
+    keys =
+      member_of(~w(type name host port ssl starttls allow_plaintext user_dn_template groups
+                   required_group default_role id_attr nope)a)
+
+    check all(
+            fields <- map_of(keys, junk(), max_length: 4),
+            password <- secret,
+            group_password <- secret,
+            as <- member_of([:map, :keyword, :tuple, :wrapped]),
+            max_runs: 200
+          ) do
+      source =
+        Map.merge(%{type: :ldap, name: "nas"}, fields)
+        |> Map.put(:search, %{base_dn: "dc=x", bind_dn: "cn=svc", bind_password: password})
+        |> Map.put(:groups, %{base_dn: "cn=g", bind_dn: "cn=svc", bind_password: group_password})
+
+      source =
+        case as do
+          :map -> source
+          :keyword -> Enum.to_list(source)
+          :tuple -> source |> Enum.to_list() |> List.to_tuple()
+          :wrapped -> [source, marker]
+        end
+
+      case Config.parse([repo: Repo, sources: [source]], env: %{}) do
+        {:ok, _config} -> :ok
+        {:error, message} -> refute message =~ marker
+      end
+    end
+  end
+
   @tag verifies: "untrusted-ldap"
   property "an LDAP source of any shape parses to a value, and any username builds its filter and DN" do
     keys =

@@ -74,7 +74,7 @@ a throttled attempt emits %{count: 1} with %{result: :error, reason: :throttled,
 |---|---|---|---|
 | `repo` | the host's `Ecto.Repo`, holding the tables | required | a module (an atom but `nil`, `true`, `false`) |
 | `hasher` | `Macaw.Auth.Native.Hasher.Bcrypt` or `.Argon2` ([08](08-native-hashers.md)) | `Bcrypt` | loaded, with its library ([08 §1](08-native-hashers.md#auth-hasher-behavior)) |
-| `sources` | the chain, in order ([06](06-native-sources.md)) | `[%{type: :password}]` | a non-empty list of maps, each a known type, parsed by its source, names unique |
+| `sources` | the chain, in order ([06](06-native-sources.md)) | `[%{type: :password}]` | a non-empty list of maps or keyword lists, each a known type, parsed by its source, names unique |
 | `session_idle_days` | how long a session may go unused ([09 §3](09-native-sessions.md#auth-sessions-touch)) | 14 | an integer in 1..3650 |
 | `session_max_days` | how old a session may grow from its sign-in, however often it is used ([09 §3](09-native-sessions.md#auth-sessions-touch), #31): the host's intent, set wrong it expires sessions early, never extends one | nil (no bound) | nil, or an integer in 1..3650 |
 | `totp_issuer` | the name an authenticator app shows ([11 §3](11-native-totp.md#auth-totp-enroll)) | `"Macaw"` | a non-empty string without a colon (it prefixes the otpauth label) |
@@ -83,6 +83,16 @@ a throttled attempt emits %{count: 1} with %{result: :error, reason: :throttled,
 
 - **An unknown key is a fault:** `":shade: is not a Macaw.Auth.Native setting"`.
 - **Faults read as `<key>: <what is wrong>`:** `"repo: is required (the host's Ecto.Repo)"`, `"session_idle_days: must be an integer in 1..3650, got 0"`, `"totp_issuer: must not contain a colon"`, `"totp_required: a list of roles must be non-empty role names (strings)"`, `"sealing_key: must be at least 32 bytes"`; a source's as `sources[<name>].<key>: …` ([06 §1.1](06-native-sources.md#auth-source-settings)).
+- **A source is a map, or a keyword list** (or a list of pairs keyed by strings), as the rest of the configuration is written (#63); a list naming a key twice is `"sources: a source gives one of its keys twice"`. **Anything else is refused by its shape alone,** `"sources: each source must be a map or a keyword list, got a tuple"` (a list, a string, an integer, …): a source holds its bind password, and **no fault message prints a source's secret**, whatever shape it was given in.
+
+```test:config-source-shapes
+a keyword-list ldap source parses as its map does, and string-keyed pairs too; a tuple, a list of non-pairs, a string, an integer, an atom and [] are each refused naming only their shape and never the bind password; a key given twice is refused
+```
+
+```test:config-fault-secrets
+property: an ldap source of junk fields whose search and groups bind passwords carry a marker, given as a map, a keyword list, a tuple or wrapped in a list, parses or fails with a message without the marker
+```
+
 - **A source map may use string keys and a string `type`,** as a JSON or `config.exs` file writes them; a known key or type becomes its atom only by lookup among the known ones, never by creating an atom. An unknown type is `"sources: unknown type :oauth; one of :password, :ldap"`.
 - **The sealing key is never shown:** the struct's inspection leaves `sealing_key` out, and no message contains it. A literal key shorter than 32 bytes is refused here. **A missing key is refused here when `totp_required` is set** (`true` or a list of roles): `"sealing_key: is required when totp_required is set"`, since every user the policy requires to enroll, the first admin among them, would otherwise fail at sign-in (#27); with the second factor optional it is refused at first use ([11 §4](11-native-totp.md#auth-totp-seal)). **A function's key is called once when the configuration is read** (`load!/0`, `fetch/0`), through `Macaw.Auth.Native.Seal.key/1` (`{:ok, key}` or `{:error, message}`; `key!/1` its raising twin), so one that returns no key refuses boot; it is called again at each use, so a rotating source keeps rotating.
 

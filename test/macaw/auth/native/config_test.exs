@@ -306,7 +306,7 @@ defmodule Macaw.Auth.Native.ConfigTest do
                parse(sources: [@nas, %{type: :password}])
 
       assert parse(sources: [:password]) ==
-               {:error, "sources: each source must be a map, got :password"}
+               {:error, "sources: each source must be a map or a keyword list, got an atom"}
 
       # session_idle_days: the range's ends.
       assert {:ok, %Config{session_idle_days: 1}} = parse(session_idle_days: 1)

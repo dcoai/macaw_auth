@@ -205,7 +205,8 @@ defmodule Macaw.Auth.Native.Config do
   defp sources([_ | _] = sources, context) do
     sources
     |> Enum.reduce_while({:ok, []}, fn source, {:ok, acc} ->
-      with {:ok, module} <- type(source),
+      with {:ok, source} <- source_map(source),
+           {:ok, module} <- type(source),
            {:ok, parsed} <- module.parse(source, context),
            :ok <- unique(parsed.name, acc) do
         {:cont, {:ok, [parsed | acc]}}
@@ -231,7 +232,40 @@ defmodule Macaw.Auth.Native.Config do
     end
   end
 
-  defp type(other), do: {:error, "sources: each source must be a map, got #{inspect(other)}"}
+  # A source is a map, or a keyword list (or a list of pairs keyed by strings), as the
+  # rest of the configuration is written (#63). Anything else is refused by its shape
+  # alone: the value is a source's settings, and may hold its bind password, which no
+  # fault message prints (the rule of `Macaw.Auth.Native.Settings`).
+  defp source_map(%{} = source), do: {:ok, source}
+
+  defp source_map(source) when is_list(source) do
+    if source != [] and Enum.all?(source, &pair?/1) do
+      keys = Enum.map(source, &elem(&1, 0))
+
+      if length(Enum.uniq(keys)) == length(keys),
+        do: {:ok, Map.new(source)},
+        else: {:error, "sources: a source gives one of its keys twice"}
+    else
+      not_a_source(source)
+    end
+  end
+
+  defp source_map(other), do: not_a_source(other)
+
+  defp pair?({key, _value}) when is_atom(key) or is_binary(key), do: true
+  defp pair?(_), do: false
+
+  defp not_a_source(value),
+    do: {:error, "sources: each source must be a map or a keyword list, got #{shape(value)}"}
+
+  # What a value is, never what it holds.
+  defp shape(value) when is_list(value), do: "a list"
+  defp shape(value) when is_binary(value), do: "a string"
+  defp shape(value) when is_integer(value), do: "an integer"
+  defp shape(value) when is_float(value), do: "a float"
+  defp shape(value) when is_atom(value), do: "an atom"
+  defp shape(value) when is_tuple(value), do: "a tuple"
+  defp shape(_value), do: "a term of another kind"
 
   defp unique(name, parsed) do
     if Enum.any?(parsed, &(&1.name == name)),
