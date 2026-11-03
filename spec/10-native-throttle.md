@@ -58,6 +58,12 @@ for every n from 0 to 16 failures, an account and a name no account has wait the
 
 **The wait runs from the key's last failure:** the latest failure's time, whichever order failures are recorded in (§6). An attempt inside it is refused, `:throttled`, **without checking the password** ([05 §1.2](05-native-config.md#auth-native-throttled)), and is not counted; an attempt after it is checked as usual, and another failure doubles the next wait.
 
+**A wait is at most what its failures earn** (#24): `check/3` clamps each key's wait to `delay_ms(failures)`, so a last failure ahead of `now` (two nodes whose clocks differ, sharing the table, or a clock stepped back) never adds to it: one wrong password never throttles, and no key waits past the cap.
+
+```test:throttle-skew
+a failure stamped 30 s ahead of now earns no wait, for its user key or its address; fifteen stamped an hour ahead wait the cap, not more; six whose latest is ahead wait delay_ms(6)
+```
+
 **Nothing is ever locked for good:** the right password succeeds once the wait has passed, so a guesser can't lock a user out for longer than the cap.
 
 | Failures | 0–4 | 5 | 6 | 7 | 8 | 9 | 14 | 15 | 1 000 000 |
@@ -165,13 +171,14 @@ a failure two days old and one now: a :sweep sent to the application's throttle 
 
 **State.** `table`, the rows of `macaw_auth_throttle`, `{key, failures, last}`; `now`; `proc`, each sign-in in flight (idle, admitted at `ts` and verifying, or part-way through recording its failure); and `truth`, a ghost: the failures counted on each key since its last reset, and the latest of their times. Two history variables record a broken rule: `early_admit` and `address_lowered`. A user `u` stands for a user key, an account's or a name's alike: the throttle counts both the same way (§1), and which one a username resolves to is `user_key/1`'s, tested in §1.
 
-**Actions.** `attempt(p, u, a)`: `check/3` at `now` admits a sign-in (`a` = `:none` is a caller with no address). `succeed(p)`: `success/1`. `fail(p)`: `failure/3` with the admission's time, which may be older than another sign-in's failure. `tick(d)`, `sweep`, and `restart`: the node restarts (a crash, a deploy), every sign-in in flight dies uncounted, and the table, in the database, stays. A restart is no reset: `truth` keeps every failure counted, so every invariant holds across one only if the table does too.
+**Actions.** `attempt(p, u, a)`: `check/3` at `now` admits a sign-in (`a` = `:none` is a caller with no address). `succeed(p)`: `success/1`. `fail(p)`: `failure/3` with the admission's time, which may be older than another sign-in's failure. `tick(d)`; `skew(d)`, the clock `d` behind (another node's clock ahead of this one's, sharing the table, or a clock stepped back, #24); `sweep`; and `restart`: the node restarts (a crash, a deploy), every sign-in in flight dies uncounted, and the table, in the database, stays. A restart is no reset: `truth` keeps every failure counted, so every invariant holds across one only if the table does too.
 
-**Invariants**, over 8 988 reachable states (a restart reaches no state the others don't: with the table kept, it changes nothing the rules can see):
+**Invariants**, over 27 245 reachable states, a clock stepped back among them (a restart reaches no state the others don't: with the table kept, it changes nothing the rules can see):
 - `no_early_admit`: an attempt is admitted only once each of its keys' waits has passed since its last failure (by `truth`);
 - `failures_each_count`: a key no failure is part-way through counts every failure since its last reset;
 - `last_is_latest`: such a key holds the latest of its failures' times;
 - `success_keeps_address`: a success never lowers an address's count, whoever's failures built it;
+- `wait_earned`: no key waits longer than its failures earn, whatever its last failure's time says (#24);
 - `wait_capped`: no key waits longer than the cap.
 
 **What is abstracted.** A failure upserts its two keys in one statement, which the database applies row by row; the model updates them in one step: every operation reads and writes one key alone, so the order across keys changes nothing a key's own history shows. Within a key, the steps are the code's. A check and the failure after it are separate steps, so concurrent sign-ins can all be admitted before any failure is counted. A restart falls between statements, never inside one, and not between a defect's two steps (the design has none, and the defects are found without it).
@@ -180,7 +187,8 @@ a failure two days old and one now: a :sweep sent to the application's throttle 
 - `atomic_stamp: false`, the throttle as it shipped (count, then write the time): `no_early_admit` and `last_is_latest` fail, and `failures_each_count` when a sweep falls between the two calls;
 - `atomic_increment: false`, a lookup then an insert: `failures_each_count` fails;
 - `success_resets_address: true`: `success_keeps_address` and `no_early_admit` fail;
-- `persistent: false`, the table in memory as it was before macaw_auth#4 (a restart empties it): `no_early_admit` and `failures_each_count` fail after a restart.
+- `persistent: false`, the table in memory as it was before macaw_auth#4 (a restart empties it): `no_early_admit` and `failures_each_count` fail after a restart;
+- `clamp_wait: false`, the wait before macaw_auth#24: with the clock behind a row's time (`skew`), `wait_earned` fails.
 
 **Running it.** `mix auth.verify` runs `mix extla.check` on every model (here, the one), and is the CI `models` job. It warns that `stamp` and `write` are never enabled: they are the defects' second steps. `mix test` runs the defects' checks (`test/macaw/auth/specs/throttle_spec_test.exs`) and the conformance check (`throttle_conformance_test.exs`).
 

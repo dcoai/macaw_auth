@@ -49,6 +49,10 @@ defmodule Macaw.Auth.Specs.Throttle do
       `true` forgets the address's too.
     * `persistent` - the table survives a restart. `false` is the table in memory, as it
       shipped before macaw_auth#4: a restart empties it.
+    * `clamp_wait` - a key never waits longer than its failures earn, whatever its last
+      failure's time says. `false` is the code before macaw_auth#24: a last failure
+      ahead of `now` (a node whose clock is behind another's, or a clock stepped back,
+      the `skew` action) added the difference to the wait, past the cap.
   """
 
   use ExTLA.Spec
@@ -67,6 +71,8 @@ defmodule Macaw.Auth.Specs.Throttle do
   constant(:atomic_increment, default: true)
   constant(:success_resets_address, default: false)
   constant(:persistent, default: true)
+  constant(:clamp_wait, default: true)
+  constant(:skews, default: set([1]))
 
   variable(:now, type: 0..^horizon)
   variable(:table, type: set({{:user, ^users} | {:ip, ^origins}, :nat, 0..^horizon}))
@@ -99,11 +105,11 @@ defmodule Macaw.Auth.Specs.Throttle do
   action :attempt, params: [p: ^procs, u: ^users, a: ^origins] do
     require proc[p] == :idle
     require below?(truth, attempt_keys(u, a), ^max_failures)
-    require remaining(table, attempt_keys(u, a), now, ^free, ^base, ^cap) == 0
+    require remaining(table, attempt_keys(u, a), now, ^free, ^base, ^cap, ^clamp_wait) == 0
     proc = update(proc, p, fn _ -> {:verify, u, a, now} end)
 
     early_admit =
-      early_admit or remaining(truth, attempt_keys(u, a), now, ^free, ^base, ^cap) > 0
+      early_admit or remaining(truth, attempt_keys(u, a), now, ^free, ^base, ^cap, ^clamp_wait) > 0
   end
 
   # The password was right: `Throttle.success/1`.
@@ -167,6 +173,13 @@ defmodule Macaw.Auth.Specs.Throttle do
     now = now + d
   end
 
+  # The clock this node reads is behind the time a row holds: another node's clock
+  # ahead of this one's, sharing the table, or this node's clock stepped back (#24).
+  action :skew, params: [d: ^skews] do
+    require now >= d
+    now = now - d
+  end
+
   # The node restarts: the sign-ins in flight die before they are counted, which is
   # no reset (`truth` keeps every failure counted). The table stays, in the database;
   # held in memory, it is lost. Not between a defect's two steps: the design has no
@@ -201,8 +214,15 @@ defmodule Macaw.Auth.Specs.Throttle do
     Enum.all?(settled_keys(table, truth, proc), fn k -> last(table, k) == last(truth, k) end)
   end
 
+  invariant :wait_earned,
+    desc: "no key waits longer than its failures earn, whatever its last failure's time" do
+    Enum.all?(table, fn {k, n, _} ->
+      remaining(table, [k], now, ^free, ^base, ^cap, ^clamp_wait) <= delay(n, ^free, ^base, ^cap)
+    end)
+  end
+
   invariant :wait_capped, desc: "no key waits longer than the cap" do
-    Enum.all?(table, fn {k, _, _} -> remaining(table, [k], now, ^free, ^base, ^cap) <= ^cap end)
+    Enum.all?(table, fn {k, _, _} -> remaining(table, [k], now, ^free, ^base, ^cap, ^clamp_wait) <= ^cap end)
   end
 
   # The keys an attempt counts: no address, no address key.
@@ -213,13 +233,19 @@ defmodule Macaw.Auth.Specs.Throttle do
   def delay(n, free, _base, _cap) when n < free, do: 0
   def delay(n, free, base, cap), do: min(Integer.pow(2, n - free) * base, cap)
 
-  # `Throttle.check/3`: the longer of the keys' waits left at `now`.
-  def remaining(rows, keys, now, free, base, cap) do
+  # `Throttle.check/3`: the longer of the keys' waits left at `now`, each at most what
+  # its failures earn (`clamp`, the design; macaw_auth#24).
+  def remaining(rows, keys, now, free, base, cap, clamp \\ true) do
     keys
     |> Enum.map(fn key ->
       case row(rows, key) do
-        nil -> 0
-        {_, n, last} -> max(delay(n, free, base, cap) - (now - last), 0)
+        nil ->
+          0
+
+        {_, n, last} ->
+          earned = delay(n, free, base, cap)
+          left = max(earned - (now - last), 0)
+          if clamp, do: min(left, earned), else: left
       end
     end)
     |> Enum.max()

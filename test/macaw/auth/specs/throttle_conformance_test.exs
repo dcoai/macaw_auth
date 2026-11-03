@@ -9,7 +9,8 @@ defmodule Macaw.Auth.Specs.ThrottleConformanceTest do
   The mapping: `attempt` is a `check/3` that must give `:ok`; `succeed` is `success/1`;
   `fail` is `failure/3` with the time the attempt was admitted at; `sweep` is `sweep/1`,
   which must forget as many rows as the model's; `restart` stops the application's
-  throttle process and starts it again; `tick` moves the clock only. Model time `t` is
+  throttle process and starts it again; `tick` moves the clock forward and `skew` back
+  (#24), and neither touches the table. Model time `t` is
   `@t0 + t` ms. The table is the test repo's, in the test's sandbox.
 
   The same replay, with a defect §7 names in the code's place, must diverge: the check
@@ -99,10 +100,12 @@ defmodule Macaw.Auth.Specs.ThrottleConformanceTest do
     idle: @day,
     horizon: 100 * @day,
     ticks: MapSet.new([1, 999, 1_000, 30_000, 15 * 60 * 1000, @day]),
+    # A clock behind a row's time (#24): another node's, or one stepped back.
+    skews: MapSet.new([1_000, 30_000, 60 * 60 * 1000]),
     max_failures: 40
   }
 
-  @weights %{fail: 8, attempt: 4, tick: 2, succeed: 1, sweep: 1, restart: 1}
+  @weights %{fail: 8, attempt: 4, tick: 2, skew: 1, succeed: 1, sweep: 1, restart: 1}
 
   # The model's users are names no account has: the throttle counts an account's key
   # and a name's alike (spec/10 §1).
@@ -271,6 +274,7 @@ defmodule Macaw.Auth.Specs.ThrottleConformanceTest do
   end
 
   defp apply_step({:tick, _}, _pre, _post, _impl), do: nil
+  defp apply_step({:skew, _}, _pre, _post, _impl), do: nil
 
   defp check(u, a, now), do: Throttle.check(@users[u], @addresses[a], @t0 + now)
 

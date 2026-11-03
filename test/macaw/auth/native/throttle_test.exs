@@ -72,6 +72,24 @@ defmodule Macaw.Auth.Native.ThrottleTest do
     assert Throttle.check(judy, nil, ms(@cap)) == :ok
   end
 
+  @tag verifies: "throttle-skew"
+  test "a last failure ahead of now never adds to the wait (#24)" do
+    # One failure stamped by a node whose clock is 30 s ahead: no wait is earned.
+    skewed = {:name, "skewed"}
+    Throttle.failure(skewed, "192.0.2.9", ms(30_000))
+    assert Throttle.check(skewed, "192.0.2.9", ms(0)) == :ok
+    assert Throttle.check({:name, "other"}, "192.0.2.9", ms(0)) == :ok
+
+    # Past the free allowance, at most what the failures earn, even an hour ahead.
+    ahead = {:name, "ahead"}
+    for _ <- 1..15, do: Throttle.failure(ahead, nil, ms(3_600_000))
+    assert Throttle.check(ahead, nil, ms(0)) == {:delay, @cap}
+
+    for _ <- 1..2, do: Throttle.failure({:name, "six"}, nil, ms(0))
+    for _ <- 1..4, do: Throttle.failure({:name, "six"}, nil, ms(60_000))
+    assert Throttle.check({:name, "six"}, nil, ms(0)) == {:delay, Throttle.delay_ms(6)}
+  end
+
   @tag verifies: "throttle-success-resets-user"
   test "a success resets the username's count" do
     local_user!("kim", "correct horse battery")

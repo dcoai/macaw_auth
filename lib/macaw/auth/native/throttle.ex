@@ -109,13 +109,18 @@ defmodule Macaw.Auth.Native.Throttle do
     user
     |> keys(ip)
     |> lookup()
-    |> Enum.map(fn {_key, failures, last} -> max(delay_ms(failures) - (now - last), 0) end)
+    |> Enum.map(fn {_key, failures, last} -> wait(delay_ms(failures), now - last) end)
     |> Enum.max(fn -> 0 end)
     |> case do
       0 -> :ok
       ms -> {:delay, ms}
     end
   end
+
+  # What a key still waits: its failures' delay less the time since its last failure,
+  # and never more than the delay (#24): a last failure ahead of `now` (another node's
+  # clock ahead of this one's, or a clock stepped back) never adds to the wait.
+  defp wait(delay, elapsed), do: delay |> Kernel.-(elapsed) |> max(0) |> min(delay)
 
   # The keys' rows, read in one query.
   defp lookup(keys) do

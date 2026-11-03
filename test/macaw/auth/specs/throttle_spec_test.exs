@@ -32,6 +32,17 @@ defmodule Macaw.Auth.Specs.ThrottleTest do
   end
 
   describe "the defects, found by the checker" do
+    # The wait before macaw_auth#24: a last failure ahead of the clock adds the gap.
+    @tag verifies: "throttle-model-defects"
+    test "an unclamped wait: a clock behind a row's time waits past what was earned" do
+      result = run(%{clamp_wait: false}, [:wait_earned])
+
+      assert result.status == :violation
+      trace = ExTLA.Trace.format(result.violation)
+      assert trace =~ "wait_earned"
+      assert trace =~ "skew("
+    end
+
     # The code as it shipped: `update_counter`, then `update_element` with the
     # failure's own time. A check between the two reads the new count from the old
     # time, and a later attempt is admitted inside its wait.
