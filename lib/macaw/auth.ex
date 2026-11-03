@@ -192,11 +192,15 @@ defmodule Macaw.Auth do
   def list_sessions(user_id, opts \\ []), do: backend().list_sessions(user_id, opts)
 
   @doc """
-  Records a completed step on a session: `:ok`, or `{:error, :invalid}`
-  when the session no longer exists (revoked meanwhile).
+  Records that a session completed a password change, on the host's word:
+  `:ok`, or `{:error, :invalid}` when the session no longer exists (revoked
+  meanwhile). Only `:password_change`: the second factor is completed by the
+  backend when a code verifies (`verify_second_factor/3`), never on a
+  host's word, so no call here marks it passed without a code (#23). Any
+  other step is a `FunctionClauseError`.
   """
-  @spec complete_step(term(), step(), keyword()) :: :ok | {:error, :invalid}
-  def complete_step(session_id, step, opts \\ []) when step in @steps,
+  @spec complete_step(term(), :password_change, keyword()) :: :ok | {:error, :invalid}
+  def complete_step(session_id, :password_change = step, opts \\ []),
     do: backend().complete_step(session_id, step, opts)
 
   @doc """

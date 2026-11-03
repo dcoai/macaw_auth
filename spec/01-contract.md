@@ -25,7 +25,7 @@ What an app uses, whatever backend is behind it: `Macaw.Auth`, the facade; `Maca
 | the application's start (`Macaw.Auth.Application`) | `check_config!/0` (§2.9) | starts; a fault in the configuration refuses boot |
 
 - **`fetch/2` of anything but a binary** (`nil`, a session without a token) is `{:error, :invalid}`, without asking the backend.
-- **`complete_step/3` takes only a step** of `steps/0`; any other atom, `:second_factor_enroll` among them (enrollment is no step, §4), is a `FunctionClauseError`, never passed on.
+- **`complete_step/3` takes only `:password_change`;** any other atom is a `FunctionClauseError`, never passed on: `:second_factor_enroll` (enrollment is no step, §4), and `:second_factor` itself, which a backend completes when a code verifies (§2.7) and never on a host's word, so no host-facing call marks a second factor passed without a code (#23). The backend's own `complete_step/3` callback (§2.6) still takes both.
 - `opts` pass through unchanged; `:now` (a `DateTime`) overrides every backend's clock (§2).
 
 ```test:facade-fetch-non-binary
@@ -33,7 +33,7 @@ Macaw.Auth.fetch(nil) and Macaw.Auth.fetch(:x) are {:error, :invalid} without th
 ```
 
 ```test:facade-complete-step-guard
-Macaw.Auth.complete_step(id, :not_a_step) and complete_step(id, :second_factor_enroll) raise FunctionClauseError; :second_factor and :password_change reach the backend
+Macaw.Auth.complete_step(id, :not_a_step), complete_step(id, :second_factor_enroll) and complete_step(id, :second_factor) raise FunctionClauseError; :password_change reaches the backend
 ```
 
 ### 1.1 Choosing the backend {#auth-backend-config}
@@ -181,7 +181,7 @@ A session may owe **steps** before the app is open to it. `Macaw.Auth.steps/0` l
 
 So the second factor comes before a password change, and a session owes at most one step at a time. **While a step is owed, only that step's page and sign-out are reachable:** `Macaw.Auth.allowed_paths/1` is `[path(step), path(:sign_out)]`, which the plugs enforce ([02 §3](02-plugs.md#auth-plug-require-authenticated)) and the hooks honor ([03 §2](03-live.md#auth-live-guarded)).
 
-Completing a step is `complete_step/3` (§2.6). The facade records it on the host's word: the second factor's page goes through `Macaw.Auth.Plug.verify_second_factor/2`, which completes `:second_factor` only for an accepted code ([02 §8](02-plugs.md#auth-plug-verify)); the password page completes `:password_change` after the password changed.
+Completing a step: the second factor's page goes through `Macaw.Auth.Plug.verify_second_factor/2`, and the backend's `verify_second_factor/3` completes `:second_factor` itself, only for an accepted code (§2.7, [02 §8](02-plugs.md#auth-plug-verify)); the facade never records it on the host's word (#23). The password page completes `:password_change` after the password changed, with `complete_step/3` (§1), on the host's word.
 
 ```test:pending-step-order
 an enrolled user who must change their password: a fresh session owes :second_factor; with the second factor passed, :password_change; with :password_change completed, nil

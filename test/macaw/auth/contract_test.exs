@@ -116,15 +116,15 @@ defmodule Macaw.Auth.ContractTest do
     end
 
     @tag verifies: "facade-complete-step-guard"
-    test "complete_step/3 takes only a step, and passes each step on" do
+    test "complete_step/3 takes only a password change, and passes it on; never the second factor" do
       # Through apply/3: the compiler would refuse the call as written.
-      assert_raise FunctionClauseError, fn -> apply(Auth, :complete_step, [7, :not_a_step]) end
-      refute_received {:backend, _}
-
-      for step <- [:second_factor, :password_change] do
-        assert Auth.complete_step(7, step) == :ok
-        assert_received {:backend, {:complete_step, 7, ^step, []}}
+      for refused <- [:not_a_step, :second_factor] do
+        assert_raise FunctionClauseError, fn -> apply(Auth, :complete_step, [7, refused]) end
+        refute_received {:backend, _}
       end
+
+      assert Auth.complete_step(7, :password_change) == :ok
+      assert_received {:backend, {:complete_step, 7, :password_change, []}}
 
       # Enrollment is no step a session owes: it has no session.
       assert_raise FunctionClauseError, fn ->
@@ -452,11 +452,11 @@ defmodule Macaw.Auth.ContractTest do
       @tag backend: {backend, fixtures}
       @tag verifies: "auth-backend-complete-step"
       test "a second-factor step marks the factor passed; a password change joins the completed steps: #{inspect(backend)}",
-           %{backend: {_, fixtures}} do
+           %{backend: {backend, fixtures}} do
         {user, _} = fixtures.user!(%{})
 
         {:ok, token, session} = Auth.create_session(user, second_factor_passed: false)
-        assert Auth.complete_step(session.id, :second_factor) == :ok
+        assert backend.complete_step(session.id, :second_factor, []) == :ok
         assert {:ok, _, %{second_factor_passed: true, completed_steps: []}} = Auth.fetch(token)
 
         {:ok, token, session} = Auth.create_session(user)

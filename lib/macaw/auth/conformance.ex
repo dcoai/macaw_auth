@@ -270,7 +270,7 @@ defmodule Macaw.Auth.Conformance do
           {:ok, token, session} = Auth.create_session(user)
           assert Auth.pending_step(user, session) == :second_factor
 
-          :ok = Auth.complete_step(session.id, :second_factor)
+          :ok = @backend.complete_step(session.id, :second_factor, [])
           {:ok, user, session} = Auth.fetch(token)
           assert Auth.pending_step(user, session) == nil
         end

@@ -204,16 +204,25 @@ defmodule Macaw.Auth.PlugTest do
   end
 
   @tag verifies: "plug-complete-step"
-  test "complete_step clears the step and continues" do
-    {user, _} = Mem.user!(%{second_factor: :enrolled})
+  test "complete_step clears a password change and continues; the second factor is never completed on the host's word" do
+    {user, _} = Mem.user!(%{must_change_password: true})
     {:ok, token, _} = Auth.create_session(user)
 
     conn =
-      request("/login/totp", %{AuthPlug.token_key() => token})
-      |> AuthPlug.complete_step(:second_factor)
+      request("/password", %{AuthPlug.token_key() => token})
+      |> AuthPlug.complete_step(:password_change)
 
     assert location(conn) == "/home"
     assert conn.assigns.pending_step == nil
+
+    # #23: no host-facing call marks the second factor passed without a code.
+    {enrolled, _} = Mem.user!(%{second_factor: :enrolled})
+    {:ok, token, session} = Auth.create_session(enrolled)
+    conn = request("/login/totp", %{AuthPlug.token_key() => token})
+
+    assert_raise FunctionClauseError, fn -> AuthPlug.complete_step(conn, :second_factor) end
+    assert_raise FunctionClauseError, fn -> Auth.complete_step(session.id, :second_factor) end
+    assert {:ok, _, %{second_factor_passed: false}} = Auth.fetch(token)
   end
 
   @tag verifies: "plug-complete-step-revoked"

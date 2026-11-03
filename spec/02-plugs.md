@@ -202,10 +202,10 @@ log_out revokes the session (its token no longer resolves), a subscriber hears {
 
 ### 7.2 Completing a step {#auth-plug-complete-step}
 
-`Macaw.Auth.Plug.complete_step/2` (`conn`, `step`) records a step the current session completed (`Macaw.Auth.complete_step/3`), re-reads the session by id, reassigns user, session and pending step, and continues (§7.1). **A session the backend refuses the step for** (`{:error, :invalid}`, revoked meanwhile, [01 §2.6](01-contract.md#auth-backend-complete-step)), **or that no longer resolves,** is logged out (§7). The password page calls it with `:password_change`. Enrollment is no step: its page starts the session instead (§8.1).
+`Macaw.Auth.Plug.complete_step/2` (`conn`, `:password_change`) records that the current session completed a password change (`Macaw.Auth.complete_step/3`); any other step is a `FunctionClauseError`, so the second factor completes only through `verify_second_factor/2` (§8, #23). It re-reads the session by id, reassigns user, session and pending step, and continues (§7.1). **A session the backend refuses the step for** (`{:error, :invalid}`, revoked meanwhile, [01 §2.6](01-contract.md#auth-backend-complete-step)), **or that no longer resolves,** is logged out (§7). The password page calls it with `:password_change`. Enrollment is no step: its page starts the session instead (§8.1).
 
 ```test:plug-complete-step
-a session owing :second_factor, after complete_step(conn, :second_factor), has a nil pending step and is redirected home
+a session owing :password_change, after complete_step(conn, :password_change), has a nil pending step and is redirected home; complete_step(conn, :second_factor) and Macaw.Auth.complete_step(id, :second_factor) raise, and the session's second factor stays unpassed
 ```
 
 ```test:plug-complete-step-revoked

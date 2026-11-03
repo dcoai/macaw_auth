@@ -507,15 +507,25 @@ defmodule Macaw.Auth.Plug do
   def remember_cookie, do: Application.get_env(:macaw_auth, :remember_cookie, @remember_cookie)
 
   @doc """
-  Records a step the current session completed and sends it on: to the next
-  step, else where it was going. A session that no longer exists (revoked
-  meanwhile) is logged out.
+  Records that the current session completed a password change and sends it
+  on: to the next step, else where it was going. A session that no longer
+  exists (revoked meanwhile) is logged out. Only `:password_change`: the
+  second factor completes through `verify_second_factor/2`, when a code
+  verifies, never here (#23).
   """
-  def complete_step(conn, step) do
+  def complete_step(conn, :password_change = step) do
+    case Auth.complete_step(conn.assigns.current_session.id, step) do
+      :ok -> stepped(conn)
+      {:error, _} -> log_out(conn)
+    end
+  end
+
+  # The session as it stands after a step its backend recorded, sent on; one
+  # that no longer exists is logged out.
+  defp stepped(conn) do
     id = conn.assigns.current_session.id
 
-    with :ok <- Auth.complete_step(id, step),
-         {:ok, user, session} <- Auth.fetch_by_id(id) do
+    with {:ok, user, session} <- Auth.fetch_by_id(id) do
       conn
       |> assign(:current_user, user)
       |> assign(:current_session, session)
@@ -552,7 +562,7 @@ defmodule Macaw.Auth.Plug do
 
       session ->
         case Auth.verify_second_factor(session.id, code, remote_ip: client_ip(conn)) do
-          :ok -> {:ok, complete_step(conn, :second_factor)}
+          :ok -> {:ok, stepped(conn)}
           {:error, reason} -> {:error, reason, conn}
         end
     end
