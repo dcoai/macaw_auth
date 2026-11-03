@@ -80,6 +80,49 @@ defmodule Macaw.Auth.Native.ExternalIdTest do
     assert {:error, :invalid_username} = Ldap.authenticate(ldap(port), "two", "two-pw", [])
   end
 
+  @tag verifies: "directory-username-groups"
+  test "a posixGroup is searched by the resolved user's own uid, never the entry's first (#57)" do
+    groups = [
+      %{dn: "cn=admins,cn=groups,#{@base}", cn: "admins", members: ["alice"]},
+      %{dn: "cn=staff,cn=groups,#{@base}", cn: "staff", members: ["Eve", "alice"]}
+    ]
+
+    groups_cfg = %{base_dn: "cn=groups,#{@base}", member_attr: "memberUid"}
+    mapping = %{"admins" => "admin", "staff" => "viewer"}
+
+    # Eve added Alice's name as a second uid of her own entry, first and then last; her
+    # own uid is spelled "Eve", as memberUid holds it.
+    for uids <- [["alice", "Eve"], ["Eve", "alice"]] do
+      port =
+        FakeLdap.start(%{
+          binds: %{dn("eve") => "eve-pw", dn("alice") => "alice-pw"},
+          entries: %{
+            dn("eve") => %{"uid" => uids, "entryUUID" => ["e-1"]},
+            dn("alice") => %{"uid" => ["alice"], "entryUUID" => ["a-1"]}
+          },
+          groups: groups
+        })
+
+      src = ldap(port, %{groups: groups_cfg, role_mapping: mapping})
+
+      assert {:ok, attrs} = Ldap.authenticate(src, "eve", "eve-pw", [])
+      assert attrs.username == "eve"
+      assert attrs.roles == ["viewer"]
+      assert attrs.extra["groups"] == ["cn=staff,cn=groups,#{@base}"]
+
+      required =
+        ldap(port, %{groups: groups_cfg, role_mapping: mapping, required_group: "admins"})
+
+      assert {:error, :not_in_group} = Ldap.authenticate(required, "eve", "eve-pw", [])
+
+      # Alice, one uid, keeps her own groups.
+      assert {:ok, %{username: "alice", roles: roles}} =
+               Ldap.authenticate(src, "alice", "alice-pw", [])
+
+      assert Enum.sort(roles) == ["admin", "viewer"]
+    end
+  end
+
   @tag verifies: "provision-absent-attributes"
   test "an attribute the directory no longer returns keeps the stored value; one it returns replaces it (#14)" do
     full = %{

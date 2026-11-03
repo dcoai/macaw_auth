@@ -130,6 +130,12 @@ LDAPS with the test CA signs bob in; LDAPS by IP address (the certificate names 
 ```test:directory-username-value
 an entry whose uid lists alice first and eve second signs in as eve, typed eve, and no alice row is made; an entry with two uids neither typed is :invalid_username
 ```
+
+The groups, the `required_group` and the roles (step 7) are that user's too: a posixGroup is searched by the value the username was resolved from (§4).
+
+```test:directory-username-groups
+an entry whose uids are alice and Eve, in either order, signs in typed eve with only the groups whose memberUid is Eve (viewer, not alice's admin) and is :not_in_group for a required group only alice is in; alice, one uid, keeps both of hers
+```
 7. **The groups** (§4; refused, `:group_search_failed`, as is a refused bind as the groups' service account; a groups `base_dn` the directory doesn't have, `:group_base_missing`), then **`required_group`** (`:not_in_group`), then **the roles** (`:no_role`).
 
 The connection is closed after, whatever the outcome. **Every value sent to `:eldap`** (DN, password, filter value) **goes as its UTF-8 bytes,** so a non-ASCII password binds as the directory stored it (the old charlist conversion broke them).
@@ -155,7 +161,7 @@ search mode: alice signs in with ["admin"]; a wrong password is :invalid_credent
 
 The user's groups, each a DN and a CN:
 - **`from: :member_of`:** the entry's `memberOf` values, each group's CN read from the DN's leading `cn=` (escaped characters kept); **with `groups.base_dn`, only the values under it** (the DN ends with `,` and the base, compared ignoring case and the spaces after commas); the others are no group of the user's (#35);
-- **a search:** for `memberUid`, the entry's `username_attr` value **as the directory spells it**; for `member` and `uniqueMember`, the user's DN. The filter is an equality match with that value **as data**, a subtree search under the groups' `base_dn` for each group's `cn`; **a `base_dn` the directory doesn't have** (`noSuchObject`) **is refused,** `:group_base_missing`, logged naming the source, rather than finding no groups, which would give every user the `default_role` and strip each admin's role in silence (#35). **In search mode, the service account binds again** first, to read the groups. **In direct-bind mode, the groups' service account** (§1.4), when there is one, **binds** after the user's bind succeeded (refused, `:group_search_failed`, logged naming the source and never the password), and the group search runs as it; without one, the user's own bind reads them. A wrong user password never reaches the service bind.
+- **a search:** for `memberUid`, **the signed-in user's own `username_attr` value** (the one the username was resolved from, §3 step 6), **as the directory spells it**, never the entry's first: a second value naming another user never reads the other's groups (#57); for `member` and `uniqueMember`, the user's DN. The filter is an equality match with that value **as data**, a subtree search under the groups' `base_dn` for each group's `cn`; **a `base_dn` the directory doesn't have** (`noSuchObject`) **is refused,** `:group_base_missing`, logged naming the source, rather than finding no groups, which would give every user the `default_role` and strip each admin's role in silence (#35). **In search mode, the service account binds again** first, to read the groups. **In direct-bind mode, the groups' service account** (§1.4), when there is one, **binds** after the user's bind succeeded (refused, `:group_search_failed`, logged naming the source and never the password), and the group search runs as it; without one, the user's own bind reads them. A wrong user password never reaches the service bind.
 
 **A group matches a name** (`Macaw.Auth.Native.Source.Ldap.member?/2`) when the name equals the group's DN or its CN, **ignoring case**.
 

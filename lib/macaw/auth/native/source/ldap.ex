@@ -123,7 +123,7 @@ defmodule Macaw.Auth.Native.Source.Ldap do
          :ok <- bind(conn, dn, password),
          {:ok, entry} <- read_entry(conn, source, dn),
          {:ok, name} <- username(source, entry, username),
-         {:ok, groups} <- groups(conn, source, dn, entry),
+         {:ok, groups} <- groups(conn, source, dn, entry, name),
          :ok <- required_group(source, groups),
          {:ok, roles} <- roles(source, groups) do
       {:ok,
@@ -350,14 +350,25 @@ defmodule Macaw.Auth.Native.Source.Ldap do
     end
   end
 
-  defp groups(_conn, %{groups: nil}, _dn, _entry), do: {:ok, []}
+  # The entry's own `username_attr` value whose normalization is `name` (the username
+  # `username/3` resolved), as the directory spells it: memberUid matches it exactly.
+  defp spelled(source, entry, name) do
+    entry
+    |> Map.get(String.downcase(source.username_attr), [])
+    |> Enum.find(fn value -> UserRecord.normalize_username(value) == {:ok, name} end)
+  end
 
-  defp groups(_conn, %{groups: %{from: :member_of, base_dn: base}}, _dn, entry) do
+  # The groups of the user signed in as `name`, the username `username/3` resolved: a
+  # posixGroup's memberUid is searched by that user's own value, never the entry's first,
+  # so a second value naming another user never reads the other's groups (#57).
+  defp groups(_conn, %{groups: nil}, _dn, _entry, _name), do: {:ok, []}
+
+  defp groups(_conn, %{groups: %{from: :member_of, base_dn: base}}, _dn, entry, _name) do
     {:ok, for(dn <- Map.get(entry, "memberof", []), under?(dn, base), do: %{dn: dn, cn: cn(dn)})}
   end
 
-  defp groups(conn, source, dn, entry) do
-    with :ok <- group_bind(conn, source), do: search_groups(conn, source, dn, entry)
+  defp groups(conn, source, dn, entry, name) do
+    with :ok <- group_bind(conn, source), do: search_groups(conn, source, dn, entry, name)
   end
 
   # Search mode re-binds as its service account to read the groups; a
@@ -371,10 +382,17 @@ defmodule Macaw.Auth.Native.Source.Ldap do
 
   defp group_bind(_conn, _source), do: :ok
 
-  # posixGroup's memberUid holds the uid as the directory spells it;
+  # posixGroup's memberUid holds the uid as the directory spells it: the value of the
+  # user's `username_attr` that `username/3` resolved, as the entry holds it;
   # groupOfNames' member holds the DN.
-  defp search_groups(conn, %{groups: %{base_dn: base, member_attr: attr}} = source, dn, entry) do
-    value = if attr == "memberUid", do: first(entry, source.username_attr) || "", else: dn
+  defp search_groups(
+         conn,
+         %{groups: %{base_dn: base, member_attr: attr}} = source,
+         dn,
+         entry,
+         name
+       ) do
+    value = if attr == "memberUid", do: spelled(source, entry, name), else: dn
     filter = :eldap.equalityMatch(String.to_charlist(attr), bytes(value))
 
     with {:ok, entries} <-
@@ -544,14 +562,15 @@ defmodule Macaw.Auth.Native.Source.Ldap do
     [
       {"bind for the groups", :group_bind,
        fn _ -> with(:ok <- group_bind(conn, source), do: {:ok, bind_dn}) end, &"bound as #{&1}"},
-      {"groups", :groups, fn s -> search_groups(conn, source, s.dn, s.entry) end,
+      {"groups", :groups, fn s -> search_groups(conn, source, s.dn, s.entry, s.username) end,
        &describe_groups/1}
     ]
   end
 
   defp group_steps(conn, source),
     do: [
-      {"groups", :groups, fn s -> groups(conn, source, s.dn, s.entry) end, &describe_groups/1}
+      {"groups", :groups, fn s -> groups(conn, source, s.dn, s.entry, s.username) end,
+       &describe_groups/1}
     ]
 
   defp describe_groups([]), do: "none"
