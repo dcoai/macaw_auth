@@ -33,14 +33,26 @@ defmodule Macaw.Auth.Test.MemoryBackend do
 
   # ── Fixtures ──────────────────────────────────────────────────────────
 
+  @doc """
+  Starts the process that owns the tables, once, from `test_helper.exs`. A table dies with
+  its owner, so no test may own one: a table made in a test's process went when that process
+  exited, which could be during the next test (#83).
+  """
+  def start do
+    {:ok, _owner} =
+      Agent.start(
+        fn ->
+          for t <- [@users, @sessions, @factors], do: :ets.new(t, [:named_table, :public, :set])
+        end,
+        name: __MODULE__.TableOwner
+      )
+
+    :ok
+  end
+
   @impl Macaw.Auth.Conformance.Fixtures
   def reset! do
-    for t <- [@users, @sessions, @factors] do
-      if :ets.whereis(t) == :undefined,
-        do: :ets.new(t, [:named_table, :public, :set]),
-        else: :ets.delete_all_objects(t)
-    end
-
+    for t <- [@users, @sessions, @factors], do: :ets.delete_all_objects(t)
     :ok
   end
 

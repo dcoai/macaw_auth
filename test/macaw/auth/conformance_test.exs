@@ -6,6 +6,7 @@ defmodule Macaw.Auth.MemoryBackendConformanceTest do
     fixtures: Macaw.Auth.Test.MemoryBackend,
     pending: [throttle: "the in-memory backend has no throttle"]
 
+  alias Macaw.Auth.Test.MemoryBackend
   alias Macaw.Auth.Test.MemoryBackend, as: Mem
 
   # The kit's own tests are generated into this module by `use`; surfex reads
@@ -17,10 +18,16 @@ defmodule Macaw.Auth.MemoryBackendConformanceTest do
         do: test
   end
 
+  test "the memory backend's tables outlive whichever process resets them (#83)" do
+    {pid, ref} = spawn_monitor(&MemoryBackend.reset!/0)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+
+    assert {_user, _credentials} = Mem.user!(%{})
+    assert length(:ets.tab2list(MemoryBackend.Users)) == 1
+  end
+
   @tag verifies: "auth-kit-password-proof"
   test "the kit's check of a password's proof fails a backend that takes a session's word (#60)" do
-    alias Macaw.Auth.Test.MemoryBackend
-
     assert Macaw.Auth.Conformance.password_proof_faults(MemoryBackend) == []
 
     MemoryBackend.lax_password_change()
