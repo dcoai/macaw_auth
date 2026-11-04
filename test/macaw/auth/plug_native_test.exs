@@ -40,6 +40,35 @@ defmodule Macaw.Auth.PlugNativeTest do
     |> AuthPlug.fetch_current_user([])
   end
 
+  @tag verifies: "plug-change-password-voluntary"
+  test "a voluntary change counts the conn's address, and is held back as a sign-in is (#60)" do
+    local_user!("rowan", "correct horse battery")
+    {:ok, user} = Native.authenticate(%{username: "rowan", password: "correct horse battery"})
+    hash = Native.get_user("rowan").hashed_password
+    ip = {198, 51, 100, 88}
+    conn = signed_in(user, ip)
+    wrong = [current_password: "wrong"]
+
+    for _ <- 1..5 do
+      assert {:error, :invalid_credentials, _} = AuthPlug.change_password(conn, "new one", wrong)
+    end
+
+    assert {:error, :throttled, _} = AuthPlug.change_password(conn, "new one", wrong)
+
+    assert {:error, :throttled, _} =
+             AuthPlug.change_password(conn, "new one", current_password: "correct horse battery")
+
+    # The address is the conn's: another account from it is held back too.
+    local_user!("sage", "another good one")
+
+    assert Native.authenticate(%{username: "sage", password: "another good one"},
+             remote_ip: "198.51.100.88"
+           ) == {:error, :throttled}
+
+    # Nothing changed.
+    assert Native.get_user("rowan").hashed_password == hash
+  end
+
   # Each section's own text, beside the hints inside it.
   describe "the sections of spec 02" do
     @tag verifies: "auth-plug-authenticate"

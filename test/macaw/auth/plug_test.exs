@@ -241,7 +241,9 @@ defmodule Macaw.Auth.PlugTest do
     assert {:ok, _} = Auth.authenticate(%{username: user.username, password: "a new password"})
 
     # A refusal leaves the conn for the page; no session, :invalid.
-    conn = request("/password", %{AuthPlug.session_key() => id_of(mine)})
+    {owing, _} = Mem.user!(%{must_change_password: true})
+    {:ok, refused, _} = Auth.create_session(owing)
+    conn = request("/password", %{AuthPlug.session_key() => id_of(refused)})
     assert {:error, :no_password, %Plug.Conn{halted: false}} = AuthPlug.change_password(conn, "")
     assert {:error, :invalid, _} = AuthPlug.change_password(request("/password"), "pw")
 
@@ -252,6 +254,69 @@ defmodule Macaw.Auth.PlugTest do
     :ok = Auth.revoke(id_of(revoked))
     assert {:ok, out} = AuthPlug.change_password(conn, "yet another")
     assert out.halted and location(out) == "/login"
+  end
+
+  @tag verifies: "plug-change-password-voluntary"
+  test "a voluntary change proves the current password; /2 is the owed step's alone (#60)" do
+    {user, %{password: old}} = Mem.user!(%{})
+    {:ok, mine, _} = Auth.create_session(user)
+    {:ok, theirs, _} = Auth.create_session(user)
+    conn = fn -> request("/password", %{AuthPlug.session_key() => id_of(mine)}) end
+    signs_in? = &match?({:ok, _}, Auth.authenticate(%{username: user.username, password: &1}))
+
+    assert {:error, :invalid_credentials, %Plug.Conn{halted: false}} =
+             AuthPlug.change_password(conn.(), "new one")
+
+    for opts <- [[], [current_password: "wrong"], [current_password: nil]] do
+      assert {:error, :invalid_credentials, %Plug.Conn{halted: false}} =
+               AuthPlug.change_password(conn.(), "new one", opts)
+    end
+
+    assert signs_in?.(old)
+    refute signs_in?.("new one")
+
+    assert {:ok, out} = AuthPlug.change_password(conn.(), "new one", current_password: old)
+    assert location(out) == "/home"
+    assert {:ok, _, _} = Auth.fetch(mine)
+    assert Auth.fetch(theirs) == {:error, :invalid}
+    assert signs_in?.("new one")
+
+    # No session.
+    assert {:error, :invalid, _} =
+             AuthPlug.change_password(request("/password"), "pw", current_password: "new one")
+
+    # A session revoked meanwhile is logged out.
+    stale = conn.()
+    :ok = Auth.revoke(id_of(mine))
+    assert {:ok, gone} = AuthPlug.change_password(stale, "again", current_password: "new one")
+    assert gone.halted and location(gone) == "/login"
+  end
+
+  @tag verifies: "plug-change-password-second-factor"
+  test "a session owing its second factor changes no password, whatever the pipeline did (#60)" do
+    {user, %{password: old}} = Mem.user!(%{second_factor: :enrolled})
+    {:ok, token, _} = Auth.create_session(user)
+    conn = request("/password", %{AuthPlug.session_key() => id_of(token)})
+    signs_in? = &match?({:ok, _}, Auth.authenticate(%{username: user.username, password: &1}))
+
+    # A page outside the pipeline may have assigned no step at all.
+    for conn <- [conn, Plug.Conn.assign(conn, :pending_step, nil)] do
+      assert {:error, :second_factor_owed, %Plug.Conn{halted: false}} =
+               AuthPlug.change_password(conn, "new one")
+
+      assert {:error, :second_factor_owed, %Plug.Conn{halted: false}} =
+               AuthPlug.change_password(conn, "new one", current_password: old)
+    end
+
+    assert signs_in?.(old)
+    refute signs_in?.("new one")
+
+    # Owing the password step: /3 needs no proof, as /2.
+    {owing, _} = Mem.user!(%{must_change_password: true})
+    {:ok, token, _} = Auth.create_session(owing)
+    conn = request("/password", %{AuthPlug.session_key() => id_of(token)})
+    assert {:ok, out} = AuthPlug.change_password(conn, "new one", [])
+    assert location(out) == "/home"
   end
 
   @tag verifies: "plug-complete-step-revoked"

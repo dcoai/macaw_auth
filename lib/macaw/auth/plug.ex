@@ -588,14 +588,18 @@ defmodule Macaw.Auth.Plug do
   end
 
   @doc """
-  Changes the current user's password, keeping this session and ending
-  every other of theirs (`Macaw.Auth.change_password/3`), and completes
-  the session's `:password_change` step: `{:ok, conn}` sent on, to the next
-  step or where it was going. A refusal leaves the conn for the page to
-  render the reason: `{:error, reason, conn}` (`:no_password`,
-  `:password_nul`, `:password_too_long`, `:not_local`, …), and with no
-  current session `{:error, :invalid, conn}`. A session revoked meanwhile
-  is logged out.
+  Changes the current user's password, the step they owe, keeping this
+  session and ending every other of theirs (`Macaw.Auth.change_password/3`),
+  and completes the session's `:password_change` step: `{:ok, conn}` sent on,
+  to the next step or where it was going. **Only for a session owing the step**
+  (#60): their password was typed moments ago to sign in. A session that
+  doesn't owe it is refused, `{:error, :invalid_credentials, conn}`, and
+  changes its password with `change_password/3`. A session owing its second
+  factor is refused, `{:error, :second_factor_owed, conn}`, whatever the
+  pipeline did. A refusal leaves the conn for the page to render the reason:
+  `{:error, reason, conn}` (`:no_password`, `:password_nul`,
+  `:password_too_long`, `:not_local`, …), and with no current session
+  `{:error, :invalid, conn}`. A session revoked meanwhile is logged out.
 
       def update(conn, %{"password" => password}) do
         case Macaw.Auth.Plug.change_password(conn, password) do
@@ -607,19 +611,79 @@ defmodule Macaw.Auth.Plug do
   @spec change_password(Plug.Conn.t(), term()) ::
           {:ok, Plug.Conn.t()} | {:error, atom(), Plug.Conn.t()}
   def change_password(conn, password) do
-    case conn.assigns[:current_session] do
-      nil ->
-        {:error, :invalid, conn}
+    case owed(conn) do
+      :password_change -> change_owed(conn, password)
+      nil -> {:error, :invalid_credentials, conn}
+      refusal -> {:error, refusal, conn}
+    end
+  end
 
-      session ->
-        with :ok <-
-               Auth.change_password(session.user_id, password, except: session.id, current: :owed),
-             :ok <- Auth.complete_step(session.id, :password_change) do
-          {:ok, stepped(conn)}
-        else
-          {:error, :invalid} -> {:ok, sign_out(conn)}
-          {:error, reason} -> {:error, reason, conn}
+  @doc """
+  Changes the current user's password by their own choice, proved by
+  `current_password:` (#60): no session alone changes a password, since anyone
+  at an unattended browser, or holding a stolen cookie, would set one the
+  owner doesn't know. The backend checks it behind its throttle, given the
+  client's address: `{:ok, conn}`, this session kept and every other ended, or
+  `{:error, :invalid_credentials | :throttled, conn}`, changing nothing. A
+  session owing `:password_change` needs no proof, as for `change_password/2`.
+  Otherwise as `change_password/2`.
+
+      def update(conn, %{"current" => current, "password" => password}) do
+        case Macaw.Auth.Plug.change_password(conn, password, current_password: current) do
+          {:ok, conn} -> conn
+          {:error, reason, conn} -> render(conn, :edit, error: reason)
         end
+      end
+  """
+  @spec change_password(Plug.Conn.t(), term(), keyword()) ::
+          {:ok, Plug.Conn.t()} | {:error, atom(), Plug.Conn.t()}
+  def change_password(conn, password, opts) do
+    case owed(conn) do
+      :password_change -> change_owed(conn, password)
+      nil -> change_chosen(conn, password, Keyword.get(opts, :current_password))
+      refusal -> {:error, refusal, conn}
+    end
+  end
+
+  # What the session owes, read from it and not from what a pipeline assigned: a page
+  # outside `require_authenticated/2` gets no less a refusal (#60).
+  defp owed(conn) do
+    case {conn.assigns[:current_user], conn.assigns[:current_session]} do
+      {%Auth.User{} = user, %Auth.Session{} = session} ->
+        case Auth.pending_step(user, session) do
+          :second_factor -> :second_factor_owed
+          step -> step
+        end
+
+      _signed_out ->
+        :invalid
+    end
+  end
+
+  defp change_owed(conn, password) do
+    session = conn.assigns.current_session
+
+    with :ok <-
+           Auth.change_password(session.user_id, password, except: session.id, current: :owed),
+         :ok <- Auth.complete_step(session.id, :password_change) do
+      {:ok, stepped(conn)}
+    else
+      {:error, :invalid} -> {:ok, sign_out(conn)}
+      {:error, reason} -> {:error, reason, conn}
+    end
+  end
+
+  defp change_chosen(conn, password, current) do
+    session = conn.assigns.current_session
+
+    case Auth.change_password(session.user_id, password,
+           except: session.id,
+           current: current,
+           remote_ip: client_ip(conn)
+         ) do
+      :ok -> {:ok, stepped(conn)}
+      {:error, :invalid} -> {:ok, sign_out(conn)}
+      {:error, reason} -> {:error, reason, conn}
     end
   end
 

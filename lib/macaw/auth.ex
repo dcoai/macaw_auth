@@ -221,7 +221,7 @@ defmodule Macaw.Auth do
   Changes user `user_id`'s password and revokes their other sessions,
   keeping the one `except:` names (`Macaw.Auth.Backend.change_password/3`):
   `:ok` or `{:error, reason}`. The password page calls it through
-  `Macaw.Auth.Plug.change_password/2`, which keeps the current session.
+  `Macaw.Auth.Plug.change_password/2` and `/3`, which keep the current session.
   Option `:current` proves it: the current password, or `:owed` (#60).
   """
   @spec change_password(term(), term(), keyword()) :: :ok | {:error, atom()}
