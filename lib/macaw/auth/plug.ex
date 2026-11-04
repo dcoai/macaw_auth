@@ -612,7 +612,8 @@ defmodule Macaw.Auth.Plug do
         {:error, :invalid, conn}
 
       session ->
-        with :ok <- Auth.change_password(session.user_id, password, except: session.id),
+        with :ok <-
+               Auth.change_password(session.user_id, password, except: session.id, current: :owed),
              :ok <- Auth.complete_step(session.id, :password_change) do
           {:ok, stepped(conn)}
         else

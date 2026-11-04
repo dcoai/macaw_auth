@@ -20,6 +20,8 @@ defmodule Macaw.Auth.Conformance do
   `:throttle` (holding back repeated failures, #36).
 
   The kit checks:
+  - **no session alone changes a password:** a voluntary change is refused
+    without the current password (#60);
   - valid credentials sign in; a wrong password and an unknown user are the
     same refusal (no enumeration); a disabled user is refused; malformed
     credentials (no keys, non-string values) are a refusal, never a raise;
@@ -96,6 +98,42 @@ defmodule Macaw.Auth.Conformance do
     it, and returns a function that puts it back (#36).
     """
     @callback break_config!() :: (-> :ok)
+  end
+
+  @doc """
+  What a backend does wrong by the rule that no session alone changes a password
+  (#60): the kit's check, as a list of faults, `[]` for a backend that keeps it. A
+  user who owes nothing is offered a change with no proof, a wrong password and
+  `:owed`, each of which must be refused with the old password still signing in;
+  then the right one must change it.
+  """
+  @spec password_proof_faults(module()) :: [String.t()]
+  def password_proof_faults(fixtures) do
+    {user, %{password: old}} = fixtures.user!(%{})
+    new = "a new password, proven"
+
+    signs_in? = fn password ->
+      match?({:ok, _}, Macaw.Auth.authenticate(%{username: user.username, password: password}))
+    end
+
+    refused =
+      for {what, opts} <- [
+            {"no proof", []},
+            {"a wrong password", [current: "not the password"]},
+            {":owed for a user owing nothing", [current: :owed]}
+          ],
+          not match?({:error, _}, Macaw.Auth.change_password(user.id, new, opts)) do
+        "a change with #{what} wasn't refused"
+      end
+
+    # One sign-in, not one per attempt: each wrong password counts against a throttle.
+    cond do
+      refused != [] -> refused
+      not signs_in?.(old) -> ["a refused change changed the password"]
+      Macaw.Auth.change_password(user.id, new, current: old) != :ok -> ["the right one refused"]
+      not signs_in?.(new) -> ["the right one changed nothing"]
+      true -> []
+    end
   end
 
   defmacro __using__(opts) do
@@ -232,7 +270,7 @@ defmodule Macaw.Auth.Conformance do
           :ok = Auth.subscribe(user.id)
           new = "a new password, changed"
 
-          assert Auth.change_password(user.id, new, except: here.id) == :ok
+          assert Auth.change_password(user.id, new, except: here.id, current: :owed) == :ok
           assert {:ok, %{must_change_password: false}, %{id: id}} = Auth.fetch(mine)
           assert id == here.id
           assert Auth.fetch(theirs) == {:error, :invalid}
@@ -240,7 +278,12 @@ defmodule Macaw.Auth.Conformance do
 
           assert {:ok, _} = Auth.authenticate(%{username: user.username, password: new})
           assert {:error, _} = Auth.authenticate(%{username: user.username, password: old})
-          assert Auth.change_password(user.id, "", except: here.id) == {:error, :no_password}
+
+          assert Auth.change_password(user.id, "", except: here.id, current: new) ==
+                   {:error, :no_password}
+
+          # No session alone changes a password (#60).
+          assert Macaw.Auth.Conformance.password_proof_faults(@fixtures) == []
         end
 
         test "revoking nothing tells nobody" do

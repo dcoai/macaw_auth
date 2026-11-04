@@ -47,7 +47,7 @@ Thirty tests, in six groups.
 8. **no session token is stored as it is:** across three sessions, no stored value equals a token, its Base64, or its unpadded URL-safe Base64;
 9. revoking a session ends it (its token is `:invalid`) and **tells a subscribed process** `{:sessions_revoked, [id]}`;
 10. revoking all but one (`{:user, id}`, `except:`) keeps that one, ends the others, and tells a subscriber the two ids;
-11. **a password change keeps the caller's session and ends the others** (#31): `change_password(user.id, new, except: kept.id)` is `:ok`, the kept session is valid with `must_change_password` cleared, the other is `:invalid`, a subscriber hears one id, the new password signs in and the old one doesn't, and an empty password is `{:error, :no_password}`;
+11. **a password change keeps the caller's session and ends the others** (#31): `change_password(user.id, new, except: kept.id, current: :owed)` of a user owing it is `:ok`, the kept session is valid with `must_change_password` cleared, the other is `:invalid`, a subscriber hears one id, the new password signs in and the old one doesn't, and an empty password is `{:error, :no_password}`, and **no session alone changes a password** (#60; the same check is `Macaw.Auth.Conformance.password_proof_faults/1`, so a test can show it fails a backend): of a user owing nothing, a change with no `:current`, a wrong one, or `:owed` is `{:error, _}` with the new password not signing in, and the right one is `:ok`;
 12. **revoking nothing tells nobody;**
 13. an idle session is valid five seconds before `idle_seconds/0` and `{:error, :expired}` five seconds after, **looked up with `touch: false`, which never extends it;**
 14. **the backend reports the idle limit it expires by:** `Macaw.Auth.session_idle_seconds/1` ([01 §2.8](01-contract.md#auth-backend-idle)) equals `idle_seconds/0`, so the remember cookie lives exactly as long as an unused session ([02 §10](02-plugs.md#auth-plug-remember));
@@ -81,6 +81,10 @@ Thirty tests, in six groups.
 30. **repeated wrong passwords from one address hold back the right one:** six wrong passwords from `192.0.2.250` at one `:now`, then the right one is refused, `:throttled` or `:invalid_credentials` (#36). Skipped under `pending: [throttle: "why"]`.
 
 Test 6 needs the fixtures: the contract has no way to delete a user, so `delete!/1` does it the backend's own way, as `disable!/1` disables one. A revocation racing a backend between its own read and write can't be driven portably, so the kit checks a session revoked before the step (test 18), and the native backend's own suite checks the race ([09 §6](09-native-sessions.md#auth-sessions-steps)).
+
+```test:auth-kit-password-proof
+password_proof_faults is [] for the in-memory backend, and names "a change with no proof" once that backend takes a session's word for it
+```
 
 The kit checks that a throttle exists (test 30), not its curve, and not timing parity or escaping; a backend's own suite does (the native backend's: [06 §3](06-native-sources.md#auth-source-password), [07 §5](07-native-ldap.md#auth-ldap-escape), [10](10-native-throttle.md)).
 

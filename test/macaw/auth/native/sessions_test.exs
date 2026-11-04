@@ -153,7 +153,8 @@ defmodule Macaw.Auth.Native.SessionsTest do
       {:ok, theirs, _} = Native.create_session(user, now: @t0)
       :ok = Auth.subscribe(user.id)
 
-      assert Auth.change_password(user.id, "a new password", except: here.id) == :ok
+      assert Auth.change_password(user.id, "a new password", except: here.id, current: :owed) ==
+               :ok
 
       assert {:ok, %{must_change_password: false}, %{id: id}} =
                Native.fetch_session(mine, now: @t0)
@@ -169,8 +170,72 @@ defmodule Macaw.Auth.Native.SessionsTest do
                Native.authenticate(%{username: user.username, password: "correct horse"})
 
       # Without :except, every session goes, as set_password's do.
-      assert Native.change_password(user.id, "another one", announce: false) == :ok
+      assert Native.change_password(user.id, "another one",
+               announce: false,
+               current: "a new password"
+             ) == :ok
+
       assert Native.fetch_session(mine, now: @t0) == {:error, :invalid}
+    end
+
+    @tag verifies: "change-password-current"
+    test "a voluntary change proves the current password, behind the sign-in's throttle (#60)" do
+      user =
+        "proving#{System.unique_integer([:positive])}"
+        |> local_user!("correct horse")
+        |> Native.to_user()
+
+      {:ok, mine, here} = Native.create_session(user, now: @t0)
+      {:ok, theirs, _} = Native.create_session(user, now: @t0)
+      hash = fn -> Repo.get!(UserRecord, user.id).hashed_password end
+      was = hash.()
+      at = [now: @t0, remote_ip: "192.0.2.10", except: here.id, announce: false]
+      key = Macaw.Auth.Native.Throttle.user_key(user.username)
+      failures = fn -> Repo.get_by(Macaw.Auth.Native.ThrottleRecord, subject: elem(key, 1)) end
+
+      # None, a wrong one, and :owed of a user owing nothing: refused, nothing changed.
+      for proof <- [[], [current: "wrong"], [current: :owed], [current: nil], [current: 42]] do
+        assert Native.change_password(user.id, "new password", proof ++ at) ==
+                 {:error, :invalid_credentials},
+               inspect(proof)
+      end
+
+      assert hash.() == was
+      assert {:ok, _, _} = Native.fetch_session(theirs, now: @t0)
+      assert failures.().failures == 5
+
+      # The sixth wrong one, and then even the right one: held back, as a sign-in is.
+      assert Native.change_password(user.id, "new password", [current: "wrong"] ++ at) ==
+               {:error, :throttled}
+
+      assert Native.change_password(user.id, "new password", [current: "correct horse"] ++ at) ==
+               {:error, :throttled}
+
+      assert Native.authenticate(%{username: user.username, password: "correct horse"},
+               now: @t0,
+               remote_ip: "192.0.2.10"
+             ) == {:error, :throttled}
+
+      assert hash.() == was
+
+      # After the wait, the right one changes it, resets the count, and ends the others.
+      later = DateTime.add(@t0, 3600)
+      at = Keyword.put(at, :now, later)
+
+      assert Native.change_password(user.id, "new password", [current: "correct horse"] ++ at) ==
+               :ok
+
+      assert failures.() == nil or failures.().failures == 0
+      assert {:ok, _, _} = Native.fetch_session(mine, now: later)
+      assert Native.fetch_session(theirs, now: later) == {:error, :invalid}
+      refute hash.() == was
+
+      # A user owing it needs no proof but that, the password just typed.
+      owing = user!(%{must_change_password: true})
+      assert Native.change_password(owing.id, "new password", current: :owed) == :ok
+
+      assert Native.change_password(owing.id, "again", current: :owed) ==
+               {:error, :invalid_credentials}
     end
 
     @tag verifies: "sessions-change-password-refused"
@@ -180,7 +245,11 @@ defmodule Macaw.Auth.Native.SessionsTest do
       hash = Repo.get!(UserRecord, user.id).hashed_password
 
       for {password, reason} <- [{"", :no_password}, {nil, :no_password}, {"a\0b", :password_nul}] do
-        assert Native.change_password(user.id, password, announce: false) == {:error, reason}
+        assert Native.change_password(user.id, password,
+                 announce: false,
+                 current: "correct horse"
+               ) ==
+                 {:error, reason}
       end
 
       for id <- [Ecto.UUID.generate(), "junk", nil] do

@@ -89,10 +89,18 @@ defmodule Macaw.Auth.Backend do
   stores passwords, `must_change_password` cleared, and **every other
   session of the user's revoked** (reason `:password_changed`), keeping
   only the session `:except` names (the one changing it). Option
-  `:announce` (default `true`) as for revocations. `:ok`, or `{:error,
-  reason}`: `:not_found`, `:not_local` (a password the backend doesn't
-  hold), `:no_password`, `:password_nul`, `:password_too_long`, never a
-  raise.
+  `:announce` (default `true`) as for revocations.
+
+  **Option `:current` is its proof (#60): no session alone changes a
+  password.** It is the user's current password, checked as a sign-in
+  checks one, or `:owed`, for a user the backend holds as owing the change
+  (`must_change_password`). A change with neither, or with a wrong one, is
+  refused and changes nothing, `{:error, :invalid_credentials}`.
+
+  `:ok`, or `{:error, reason}`: `:not_found`, `:not_local` (a password the
+  backend doesn't hold), `:no_password`, `:password_nul`,
+  `:password_too_long`, `:invalid_credentials`, `:throttled` where the
+  backend has a throttle, never a raise.
   """
   @callback change_password(term(), term(), opts()) :: :ok | {:error, atom()}
 

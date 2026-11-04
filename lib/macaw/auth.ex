@@ -222,6 +222,7 @@ defmodule Macaw.Auth do
   keeping the one `except:` names (`Macaw.Auth.Backend.change_password/3`):
   `:ok` or `{:error, reason}`. The password page calls it through
   `Macaw.Auth.Plug.change_password/2`, which keeps the current session.
+  Option `:current` proves it: the current password, or `:owed` (#60).
   """
   @spec change_password(term(), term(), keyword()) :: :ok | {:error, atom()}
   def change_password(user_id, password, opts \\ []),

@@ -281,19 +281,37 @@ defmodule Macaw.Auth.Test.MemoryBackend do
       _found when not is_binary(password) or password == "" ->
         {:error, :no_password}
 
-      {name, user, _hash} ->
-        :ets.insert(
-          @users,
-          {name, %{user | must_change_password: false}, :crypto.hash(:sha256, password)}
-        )
+      {name, user, hash} ->
+        if proven?(user, hash, Keyword.get(opts, :current)) do
+          :ets.insert(
+            @users,
+            {name, %{user | must_change_password: false}, :crypto.hash(:sha256, password)}
+          )
 
-        {_, ids} = revoke_sessions({:user, user_id}, except: Keyword.get(opts, :except))
+          {_, ids} = revoke_sessions({:user, user_id}, except: Keyword.get(opts, :except))
 
-        if Keyword.get(opts, :announce, true),
-          do: Macaw.Auth.announce_revoked(user_id, ids),
-          else: :ok
+          if Keyword.get(opts, :announce, true),
+            do: Macaw.Auth.announce_revoked(user_id, ids),
+            else: :ok
+        else
+          {:error, :invalid_credentials}
+        end
     end
   end
+
+  # `lax_password_change/0` makes this test's process a backend that takes a session's word
+  # for it, so a test can show the kit fails such a backend.
+  defp proven?(user, hash, current) do
+    cond do
+      Process.get(:lax_password_change, false) -> true
+      current == :owed -> user.must_change_password
+      is_binary(current) -> :crypto.hash(:sha256, current) == hash
+      true -> false
+    end
+  end
+
+  @doc "Makes this test's process a backend that accepts a change with no proof."
+  def lax_password_change, do: Process.put(:lax_password_change, true)
 
   defp with_step(s, :second_factor), do: %{s | second_factor_passed: true}
 

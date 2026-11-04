@@ -49,6 +49,8 @@ five failures at nia, then her account renamed nina: nina's right password is th
 for every n from 0 to 16 failures, an account and a name no account has wait the same, 0 for n < 5, then 1 000, 2 000 … 512 000, then 900 000 (§2's table), and the next wrong password gets the same answer for both
 ```
 
+**A voluntary password change's current password** is checked behind these same keys (#60; [01 §2.11](01-contract.md#auth-backend-change-password)): it is a sign-in's guess, from a holder of a session, and shares its count.
+
 ## 2. The backoff {#auth-throttle-backoff}
 
 `Macaw.Auth.Native.Throttle.delay_ms/1` is the wait after `n` consecutive failures:

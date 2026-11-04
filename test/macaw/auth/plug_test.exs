@@ -245,8 +245,11 @@ defmodule Macaw.Auth.PlugTest do
     assert {:error, :no_password, %Plug.Conn{halted: false}} = AuthPlug.change_password(conn, "")
     assert {:error, :invalid, _} = AuthPlug.change_password(request("/password"), "pw")
 
-    # A session revoked meanwhile is logged out.
-    :ok = Auth.revoke(id_of(mine))
+    # A session revoked meanwhile is logged out, and its user owed nothing further.
+    {owing, _} = Mem.user!(%{must_change_password: true})
+    {:ok, revoked, _} = Auth.create_session(owing)
+    conn = request("/password", %{AuthPlug.session_key() => id_of(revoked)})
+    :ok = Auth.revoke(id_of(revoked))
     assert {:ok, out} = AuthPlug.change_password(conn, "yet another")
     assert out.halted and location(out) == "/login"
   end

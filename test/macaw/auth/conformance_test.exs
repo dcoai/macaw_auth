@@ -17,6 +17,19 @@ defmodule Macaw.Auth.MemoryBackendConformanceTest do
         do: test
   end
 
+  @tag verifies: "auth-kit-password-proof"
+  test "the kit's check of a password's proof fails a backend that takes a session's word (#60)" do
+    alias Macaw.Auth.Test.MemoryBackend
+
+    assert Macaw.Auth.Conformance.password_proof_faults(MemoryBackend) == []
+
+    MemoryBackend.lax_password_change()
+
+    assert "a change with no proof wasn't refused" in Macaw.Auth.Conformance.password_proof_faults(
+             MemoryBackend
+           )
+  end
+
   @tag verifies: "kit-memory"
   test "the kit's thirty tests run against the in-memory backend, the throttle's skipped as pending" do
     assert length(kit_tests()) == 30

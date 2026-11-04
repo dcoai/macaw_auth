@@ -594,14 +594,25 @@ defmodule Macaw.Auth.Native do
   A user's own password change (`Macaw.Auth.Backend.change_password/3`,
   #31): as `set_password/3` (local users only, the hasher's rules), and
   `must_change_password` cleared, but the session `:except` names is kept
-  while every other of theirs is revoked. `:ok`, or `{:error, :not_found |
-  :not_local | :no_password | :password_nul | :password_too_long}`.
-  Options: `:except`, `:announce` (default `true`).
+  while every other of theirs is revoked. **`:current` proves it (#60):** the
+  current password, behind the throttle as a sign-in's is (the user key and
+  the address), or `:owed`, believed only of a user whose
+  `must_change_password` is set. `:ok`, or `{:error, :not_found | :not_local
+  | :no_password | :password_nul | :password_too_long |
+  :invalid_credentials | :throttled}`. Options: `:current`, `:except`,
+  `:announce` (default `true`), `:remote_ip`, `:now`.
   """
   @impl Macaw.Auth.Backend
   @spec change_password(term(), term(), keyword()) ::
           :ok
-          | {:error, :not_found | :not_local | :no_password | :password_nul | :password_too_long}
+          | {:error,
+             :not_found
+             | :not_local
+             | :no_password
+             | :password_nul
+             | :password_too_long
+             | :invalid_credentials
+             | :throttled}
   def change_password(user_id, password, opts \\ []) do
     config = Config.get()
 
@@ -609,6 +620,7 @@ defmodule Macaw.Auth.Native do
          :ok <- local(config, record),
          :ok <- if(filled?(password), do: :ok, else: {:error, :no_password}),
          :ok <- Hasher.password_fault(config.hasher, password),
+         :ok <- proven(config, record, Keyword.get(opts, :current), opts),
          {:ok, record} <-
            update(record, %{
              hashed_password: config.hasher.hash(password),
@@ -616,6 +628,42 @@ defmodule Macaw.Auth.Native do
            }) do
       Sessions.revoke_all(record.id, :password_changed, Keyword.take(opts, [:except, :announce]))
     end
+  end
+
+  # The session asked is no proof (#60). `:owed` is believed only of a row that owes it, so
+  # it can't be claimed for anyone else; anything else is held to the current password,
+  # behind the sign-in's throttle keys, and a wrong one counts as a sign-in's does.
+  defp proven(_config, %UserRecord{must_change_password: true}, :owed, _opts), do: :ok
+
+  defp proven(config, record, current, opts) do
+    key = Throttle.user_key(record.username)
+    ip = address(Keyword.get(opts, :remote_ip))
+    now = clock(opts)
+
+    case Throttle.check(key, ip, now) do
+      {:delay, _ms} ->
+        config.hasher.no_user_verify()
+        {:error, :throttled}
+
+      :ok ->
+        if current_password?(config, record, current) do
+          Throttle.success(key)
+          :ok
+        else
+          Throttle.failure(key, ip, now)
+          {:error, :invalid_credentials}
+        end
+    end
+  end
+
+  defp current_password?(config, %UserRecord{hashed_password: hash}, current)
+       when is_binary(current) and is_binary(hash),
+       do: Hasher.verify(config.hasher, current, hash)
+
+  # No password to check, or none given: the same work as checking one.
+  defp current_password?(config, _record, _current) do
+    config.hasher.no_user_verify()
+    false
   end
 
   defp user_by_id(%Config{repo: repo}, id) do
