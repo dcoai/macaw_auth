@@ -177,9 +177,34 @@ defmodule Macaw.Auth.Native.UserRecord do
     |> validate_required([:username, :source, :roles])
     |> validate_change(:roles, &roles_fault/2)
     |> validate_change(:display_name, &display_name_fault/2)
+    |> validate_change(:extra, &extra_fault/2)
     |> normalize()
     |> unique_constraint(:username)
   end
+
+  # What JSON and Postgres's jsonb can hold (#92): otherwise the write raises from the
+  # adapter or the encoder, on invalid text on either database and on a NUL on Postgres.
+  defp extra_fault(:extra, extra) do
+    if storable?(extra),
+      do: [],
+      else: [extra: "must hold only text with no NUL, numbers, booleans, lists and maps"]
+  end
+
+  defp storable?(value) when is_binary(value),
+    do: String.valid?(value) and not String.contains?(value, <<0>>)
+
+  defp storable?(value) when is_number(value) or is_atom(value), do: true
+
+  defp storable?(value) when is_list(value),
+    do: not List.improper?(value) and Enum.all?(value, &storable?/1)
+
+  # A struct is the host's own, and its encoder's to answer for.
+  defp storable?(%_{}), do: true
+
+  defp storable?(value) when is_map(value),
+    do: Enum.all?(value, fn {key, item} -> storable?(key) and storable?(item) end)
+
+  defp storable?(_other), do: false
 
   # An improper list raises inside `cast/4`; as a value that isn't a list it is its error.
   defp castable_roles(%{roles: [_ | _] = roles} = attrs),

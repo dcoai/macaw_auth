@@ -115,6 +115,67 @@ defmodule Macaw.Auth.Native.RoleRuleTest do
     end
   end
 
+  describe "extra" do
+    @tag verifies: "extra-storable"
+    property "any extra through create_user is a value, never a raise (#92)" do
+      text_or_any = one_of([binary(), string(:printable), term()])
+
+      value =
+        one_of([
+          constant(%{"dn" => "a\0b"}),
+          constant(%{"dn" => <<0xFF>>}),
+          constant(%{"nested" => [%{"deep" => <<0xFE>>}]}),
+          constant(%{<<0xFF>> => "a bad key"}),
+          constant(%{"tuple" => {1, 2}}),
+          map_of(string(:printable, max_length: 8), text_or_any, max_length: 3)
+        ])
+
+      check all(extra <- value, max_runs: 40) do
+        case create(%{extra: extra}) do
+          {:ok, %UserRecord{}} -> :ok
+          {:error, %Ecto.Changeset{errors: errors}} -> assert Keyword.keys(errors) == [:extra]
+        end
+      end
+    end
+
+    @tag verifies: "extra-storable"
+    test "a directory's value that isn't text is :invalid_entry, first and later, by field (#92)" do
+      attrs = %{
+        username: "ann",
+        roles: ["viewer"],
+        display_name: "Ann",
+        extra: %{"dn" => "uid=ann"}
+      }
+
+      for bad <- ["secret\0value", <<"secret", 0xFF>>] do
+        fresh = %{
+          attrs
+          | username: "new#{System.unique_integer([:positive])}",
+            extra: %{"dn" => bad}
+        }
+
+        log =
+          capture_log(fn ->
+            assert Provision.directory_user(Repo, "nas", fresh) == {:error, :invalid_entry}
+          end)
+
+        assert log =~ "can't hold (extra)"
+        refute log =~ "secret"
+      end
+
+      assert {:ok, row} = Provision.directory_user(Repo, "nas", attrs)
+
+      for bad <- ["a\0b", <<0xFF>>] do
+        capture_log(fn ->
+          assert Provision.directory_user(Repo, "nas", %{attrs | extra: %{"dn" => bad}}) ==
+                   {:error, :invalid_entry}
+        end)
+      end
+
+      assert Repo.get!(UserRecord, row.id).extra == %{"dn" => "uid=ann"}
+    end
+  end
+
   describe "a display name" do
     @tag verifies: "display-name-rule"
     test "past 255 bytes, or holding a control character, is an error on the field (#68)" do

@@ -142,6 +142,12 @@ a directory username "Bad User" is refused :invalid_credentials and no row is ma
 - **the rule for a role, stated here once** (#68): `Macaw.Auth.Native.UserRecord.valid_role?/1`, a string, non-empty, of **at most 64 bytes,** with **no leading or trailing whitespace and no control characters** (and valid text). Roles decide authorization, and `"admin "` is a role no policy names, a quiet way for a policy not to apply. **Every writer of roles uses it:** the changeset (`"must be non-empty strings of at most 64 bytes, with no surrounding whitespace or control characters"` on `:roles`, also for a `nil`, never an adapter's raise), `set_roles/2` (`:invalid_roles`, [13 §1](13-native-users.md#auth-users-api)), provisioning (`:invalid_entry`, §4), and at parse a source's `role_mapping` and `default_role` ([07](07-native-ldap.md)) and `totp_required`'s list ([05 §2](05-native-config.md#auth-native-config)). Fixed limits, not settings;
 - **a display name** is **at most 255 bytes, with no control characters** (and valid text): the changeset's error on `:display_name` otherwise (`"must be at most 255 bytes, with no control characters"`). **A directory's value is display only, so it never refuses a sign-in:** `UserRecord.fit_display_name/1` drops its control characters and cuts it to 255 bytes on a character boundary, and what holds no text is as a directory that didn't return it (§4). No fault shows the value.
 
+- **`extra` holds what JSON and `jsonb` can:** text with no NUL (and valid), numbers, booleans, lists and maps, or the changeset's error on `:extra` (`"must hold only text with no NUL, numbers, booleans, lists and maps"`, never the value), so a directory's value that isn't text is `:invalid_entry` (§4), not a raise (#92).
+
+```test:extra-storable
+property: any extra through create_user answers {:ok, record} or {:error, changeset} with the error on :extra, never a raise; a directory entry whose dn is not text, or holds a NUL, is {:error, :invalid_entry}, at a first sign-in and a later one, logged naming the field and not the value, the row left as it was
+```
+
 ```test:role-rule
 [""], ["admin "], [" admin"], ["a\nb"], nil, a role of 65 bytes, and bytes that aren't text are each an error on :roles from create_user and :invalid_roles from set_roles where it can say so, and refused in role_mapping, default_role and totp_required; ["admin"], a 64-byte role and [] are accepted by both; the message holds no value
 ```
