@@ -9,13 +9,17 @@
 The session row records:
 - `user_id`, referencing `macaw_auth_users` (deleting a user deletes their sessions);
 - `remote_ip`: the `:remote_ip` option, a string, or a tuple formatted as one;
-- `user_agent`: the `:user_agent` option, **truncated to 255 characters,** so a client can't make the row as large as it likes;
+- `user_agent`: the `:user_agent` option, **truncated to 255 characters,** so a client can't make the row as large as it likes, its control characters dropped, and nil when its bytes aren't text (#91): the header is the client's to send, and Postgres refuses a NUL or invalid text, so no value of it raises or refuses a sign-in;
 - `second_factor_passed`: the option, default true (the facade always passes it, [01 §5](01-contract.md#auth-create-session));
 - `completed_steps`: `[]`; `last_used_at`, `inserted_at` and `updated_at`: now.
 
 `Macaw.Auth.Native.Sessions.to_session/1` makes a row the contract's `%Macaw.Auth.Session{}`, `created_at` its `inserted_at`.
 
 **A user who no longer exists gets no session** ([01 §2.2](01-contract.md#auth-backend-create-session)). The row is inserted by one statement that selects it from the user's row (`INSERT … SELECT … FROM macaw_auth_users WHERE id = …`), so it is written only while the user exists, with no gap between a check and the insert: a user deleted since signing in inserts nothing, and `create/2` returns `{:error, :invalid}`, never the foreign-key error an insert would raise. A user id that isn't a UUID is refused the same way. No `:created` event is emitted.
+
+```test:session-user-agent-any-bytes
+property: a user agent of any bytes starts a session, stored as valid text of at most 255 characters with no NUL, or nil
+```
 
 ```test:sessions-no-token-property
 property: for up to six sessions of a user, no column of any session or user row contains a token, its Base64, unpadded URL-safe Base64, or hex in either case; each token's SHA-256 is stored exactly once

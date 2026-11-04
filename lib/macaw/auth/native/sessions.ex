@@ -96,7 +96,14 @@ defmodule Macaw.Auth.Native.Sessions do
 
   defp ip(ip), do: Macaw.Auth.Native.Address.canonical(ip)
 
-  defp truncate(agent) when is_binary(agent), do: String.slice(agent, 0, @user_agent_max)
+  # The client's to send, whatever its bytes, and only ever shown: fitted, never a refusal.
+  defp truncate(agent) when is_binary(agent) do
+    case UserRecord.clean_text(agent) do
+      nil -> nil
+      text -> String.slice(text, 0, @user_agent_max)
+    end
+  end
+
   defp truncate(_), do: nil
 
   @doc """

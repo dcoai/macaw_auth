@@ -98,15 +98,28 @@ defmodule Macaw.Auth.Native.UserRecord do
   """
   @spec fit_display_name(term()) :: String.t() | nil
   def fit_display_name(value) when is_binary(value) do
-    if String.valid?(value) do
-      case @control |> Regex.replace(value, "") |> cut(@display_name_bytes) do
-        "" -> nil
-        fit -> fit
-      end
+    case clean_text(value) do
+      nil -> nil
+      text -> cut(text, @display_name_bytes)
     end
   end
 
   def fit_display_name(_other), do: nil
+
+  @doc """
+  Text from a client or a directory made fit for a text column, shown and never decided on:
+  control characters dropped (Postgres refuses a NUL). Bytes that aren't text, or nothing
+  left, are `nil`, so no such value raises at the database.
+  """
+  @spec clean_text(binary()) :: String.t() | nil
+  def clean_text(value) when is_binary(value) do
+    if String.valid?(value) do
+      case Regex.replace(@control, value, "") do
+        "" -> nil
+        text -> text
+      end
+    end
+  end
 
   # The longest prefix of whole characters within `room` bytes.
   defp cut(text, room) when byte_size(text) <= room, do: text

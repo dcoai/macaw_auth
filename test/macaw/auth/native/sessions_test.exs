@@ -238,6 +238,28 @@ defmodule Macaw.Auth.Native.SessionsTest do
                {:error, :invalid_credentials}
     end
 
+    @tag verifies: "session-user-agent-any-bytes"
+    property "a user agent of any bytes starts a session, stored as text (#91)" do
+      user = user!()
+
+      check all(
+              agent <-
+                one_of([
+                  binary(),
+                  string(:printable),
+                  constant("a\0b"),
+                  constant(<<0xFF, 0xFE>>),
+                  constant(String.duplicate("é", 300))
+                ]),
+              max_runs: 40
+            ) do
+        assert {:ok, _token, session} = Native.create_session(user, user_agent: agent, now: @t0)
+        stored = Repo.get!(SessionRecord, session.id).user_agent
+        assert stored == nil or (String.valid?(stored) and String.length(stored) <= 255)
+        refute stored != nil and String.contains?(stored, <<0>>)
+      end
+    end
+
     @tag verifies: "sessions-change-password-refused"
     test "a refusal is a value, the password and sessions untouched" do
       user = user!()
