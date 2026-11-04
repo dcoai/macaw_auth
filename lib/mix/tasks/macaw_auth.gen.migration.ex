@@ -19,7 +19,9 @@ defmodule Mix.Tasks.MacawAuth.Gen.Migration do
     earlier release kept in `extra` moved into it in the one spelling;
   - `add_macaw_auth_recovery_code_scheme`: the `scheme` column on
     `macaw_auth_recovery_codes`, marking the rows already there as made
-    under the plain hash (`Macaw.Auth.Native.RecoveryCodeRecord`).
+    under the plain hash (`Macaw.Auth.Native.RecoveryCodeRecord`);
+  - `widen_macaw_auth_external_id`: `external_id` as text where a database
+    enforces a width, since its hex doubles a directory's id.
 
       mix macaw_auth.gen.migration
       mix macaw_auth.gen.migration --repo MyApp.Repo --migrations-path priv/repo/migrations
@@ -31,7 +33,7 @@ defmodule Mix.Tasks.MacawAuth.Gen.Migration do
   Each has its own file, and the task writes only those not yet there: a
   host that has the users and sessions migrations gets the second
   factor's and the later ones added after them, and a host that has all
-  six is refused, so no table or column is ever created twice. Files are timestamped like `mix ecto.gen.migration`'s,
+  seven is refused, so no table or column is ever created twice. Files are timestamped like `mix ecto.gen.migration`'s,
   one second apart, so they run in order.
 
   The migrations are plain DDL the host owns and can read (the external
@@ -52,7 +54,8 @@ defmodule Mix.Tasks.MacawAuth.Gen.Migration do
     {"add_macaw_auth_second_factor", :second_factor},
     {"create_macaw_auth_throttle", :throttle},
     {"add_macaw_auth_external_id", :external_id},
-    {"add_macaw_auth_recovery_code_scheme", :recovery_code_scheme}
+    {"add_macaw_auth_recovery_code_scheme", :recovery_code_scheme},
+    {"widen_macaw_auth_external_id", :widen_external_id}
   ]
 
   @impl true
@@ -269,6 +272,30 @@ defmodule Mix.Tasks.MacawAuth.Gen.Migration do
         create unique_index(:macaw_auth_throttle, [:kind, :subject])
         # The sweep deletes by age.
         create index(:macaw_auth_throttle, [:last_failure_ms])
+      end
+    end
+    """
+  end
+
+  def migration(:widen_external_id, repo) do
+    """
+    defmodule #{repo}.Migrations.WidenMacawAuthExternalId do
+      # Written by `mix macaw_auth.gen.migration`: external_id is lower-case hex of the
+      # directory's id, twice its bytes, so a DN over 127 bytes (`id_attr: :dn`) overflowed
+      # the column on a database that enforces varchar(255), at that user's every sign-in.
+      # SQLite enforces no width and can't alter a column's type, so nothing changes there.
+      # Down narrows it again, which fails while a longer id is stored.
+      use Ecto.Migration
+
+      def up, do: type(:text)
+      def down, do: type(:string)
+
+      defp type(type) do
+        unless repo().__adapter__() == Ecto.Adapters.SQLite3 do
+          alter table(:macaw_auth_users) do
+            modify :external_id, type
+          end
+        end
       end
     end
     """

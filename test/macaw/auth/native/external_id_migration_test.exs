@@ -189,8 +189,8 @@ defmodule Macaw.Auth.Native.ExternalIdMigrationTest do
     # The migrator compiles the file again to run it down: the same module, on purpose.
     conflict = Code.get_compiler_option(:ignore_module_conflict)
     Code.put_compiler_option(:ignore_module_conflict, true)
-    # Down past the recovery-code scheme's, which came after, to the external id's.
-    Ecto.Migrator.run(MigrationRepo, migrations, :down, step: 2, log: false)
+    # Down past the two that came after, to the external id's.
+    Ecto.Migrator.run(MigrationRepo, migrations, :down, step: 3, log: false)
     Code.put_compiler_option(:ignore_module_conflict, conflict)
     assert extra("uma")["external_id"] == @uuid
     assert extra("gus")["external_id"] == Base.encode16(@guid, case: :lower)

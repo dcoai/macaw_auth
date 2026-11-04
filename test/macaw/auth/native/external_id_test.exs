@@ -55,6 +55,27 @@ defmodule Macaw.Auth.Native.ExternalIdTest do
     ]).rows
   end
 
+  @tag verifies: "external-id-long"
+  test "a long directory id fits, and matches at the next sign-in (#93)" do
+    long =
+      "cn=somebody," <> String.duplicate("ou=a rather long unit,", 100) <> "dc=example,dc=test"
+
+    attrs = %{username: "lena", roles: ["viewer"], display_name: "Lena", external_id: long}
+
+    assert {:ok, row} = Macaw.Auth.Native.Provision.directory_user(Repo, "nas", attrs)
+    assert row.external_id == long
+    assert {:ok, again} = Macaw.Auth.Native.Provision.directory_user(Repo, "nas", attrs)
+    assert again.id == row.id
+
+    if Database.postgres?() do
+      assert [["text"]] =
+               Repo.query!(
+                 "SELECT data_type FROM information_schema.columns " <>
+                   "WHERE table_name = 'macaw_auth_users' AND column_name = 'external_id'"
+               ).rows
+    end
+  end
+
   @tag verifies: "directory-username-value"
   test "the username is the attribute's value the user typed; a second value naming another user changes nothing (#25)" do
     port =

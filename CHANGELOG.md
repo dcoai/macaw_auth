@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fixed, new migration:** a directory id over 127 bytes, its hex past `varchar(255)`, raised at that user's every sign-in on Postgres: with `id_attr: :dn`, an ordinary Active Directory DN. **Run `mix macaw_auth.gen.migration`:** `widen_macaw_auth_external_id` makes the column text, and changes nothing on SQLite (#96, #93).
 - **Fixed:** a value in a user's `extra` that JSON or `jsonb` can't hold raised from the write, on invalid text on either database and on a NUL on Postgres, so a directory entry could crash a sign-in. It is now the changeset's error on `:extra`, and from a directory `:invalid_entry`, as spec 06 §4 promised (#95, #92).
 - **Fixed:** a `User-Agent` holding a NUL, or bytes that aren't text, raised at sign-in on Postgres. It is stored with its control characters dropped, or as nil when it isn't text (#94, #91).
 - **Fixed, security:** an LDAP search the directory cut short (`sizeLimitExceeded`, which OTP's eldap answers as a success) was read as complete: a user search stopped at one entry signed that entry in where two matched, and a group search stopped early dropped a user's roles, or refused a `required_group` past the limit, in silence. Searches now set a size limit (2 for the user search, 1 for a base read, 1000 for groups), and a search cut short is `:ambiguous_user`, or `:group_search_failed`, logged. **A user in 1000 or more groups is refused** (#88, #84).
