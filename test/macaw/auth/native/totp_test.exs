@@ -251,7 +251,9 @@ defmodule Macaw.Auth.Native.TotpTest do
           end
 
           stored =
-            Repo.query!("SELECT * FROM macaw_auth_users WHERE username = ?", [user.username]).rows
+            Repo.query!(Database.sql("SELECT * FROM macaw_auth_users WHERE username = ?"), [
+              user.username
+            ]).rows
             |> List.flatten()
             |> Enum.filter(&is_binary/1)
 

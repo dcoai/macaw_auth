@@ -164,6 +164,14 @@ defmodule Macaw.Auth.UntrustedInputTest do
           ) do
       # Each run a first attempt: the throttle would refuse the sixth unchecked.
       :ok = Native.Throttle.reset()
+
+      # A varchar on Postgres holds valid text with no NUL, so a table can't have stored
+      # other bytes there: the column's text is what any hash reaches the check as.
+      hash =
+        if Database.postgres?(),
+          do: hash |> String.replace_invalid("?") |> String.replace(<<0>>, "?"),
+          else: hash
+
       Repo.update_all(where(Native.UserRecord, id: ^record.id), set: [hashed_password: hash])
 
       assert {:error, :invalid_credentials} =

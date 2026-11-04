@@ -48,7 +48,9 @@ defmodule Macaw.Auth.Native.ExternalIdMigrationTest do
     # The repo's name is only text in the files: a name of their own, so
     # each test's migration modules are its own.
     Migration.run(["--repo", "Host#{n}.Repo", "--migrations-path", migrations])
-    start_supervised!({MigrationRepo, database: Path.join(root, "host.db"), pool_size: 1})
+    options = Database.own_database("migration_#{n}", root)
+    on_exit(fn -> Database.drop_own_database(options) end)
+    start_supervised!({MigrationRepo, options})
     %{migrations: migrations}
   end
 
@@ -68,17 +70,8 @@ defmodule Macaw.Auth.Native.ExternalIdMigrationTest do
     user = Ecto.UUID.generate()
     code = :crypto.hash(:sha256, "ABCDEFGHJK")
 
-    MigrationRepo.query!(
-      "INSERT INTO macaw_auth_users (id, username, source, roles, must_change_password, " <>
-        "extra, inserted_at, updated_at) VALUES (?, 'old', 'local', '[]', 0, '{}', ?, ?)",
-      [user, now(), now()]
-    )
-
-    MigrationRepo.query!(
-      "INSERT INTO macaw_auth_recovery_codes (id, user_id, code_hash, inserted_at) " <>
-        "VALUES (?, ?, ?, ?)",
-      [Ecto.UUID.generate(), user, code, now()]
-    )
+    Database.insert_old_user!(MigrationRepo, user, "old", "local", %{})
+    Database.insert_old_recovery_code!(MigrationRepo, user, code)
 
     Ecto.Migrator.run(MigrationRepo, migrations, :up, all: true, log: false)
 
@@ -88,21 +81,18 @@ defmodule Macaw.Auth.Native.ExternalIdMigrationTest do
 
   defp insert_old_rows do
     for {username, {source, extra}} <- @rows do
-      MigrationRepo.query!(
-        "INSERT INTO macaw_auth_users (id, username, source, roles, must_change_password, " <>
-          "extra, inserted_at, updated_at) VALUES (?, ?, ?, '[]', 0, ?, ?, ?)",
-        [Ecto.UUID.generate(), username, source, JSON.encode!(extra), now(), now()]
-      )
+      Database.insert_old_user!(MigrationRepo, Ecto.UUID.generate(), username, source, extra)
     end
   end
 
-  defp now, do: "2026-10-28T00:00:00.000000Z"
-
   defp column(username) do
     [[value]] =
-      MigrationRepo.query!("SELECT external_id FROM macaw_auth_users WHERE username = ?", [
-        username
-      ]).rows
+      MigrationRepo.query!(
+        Database.sql("SELECT external_id FROM macaw_auth_users WHERE username = ?"),
+        [
+          username
+        ]
+      ).rows
 
     value
   end
@@ -111,9 +101,14 @@ defmodule Macaw.Auth.Native.ExternalIdMigrationTest do
 
   defp extra(username) do
     [[json]] =
-      MigrationRepo.query!("SELECT extra FROM macaw_auth_users WHERE username = ?", [username]).rows
+      MigrationRepo.query!(
+        Database.sql("SELECT extra FROM macaw_auth_users WHERE username = ?"),
+        [
+          username
+        ]
+      ).rows
 
-    JSON.decode!(json)
+    Database.json(json)
   end
 
   @tag verifies: "migrations-external-id"
@@ -203,9 +198,7 @@ defmodule Macaw.Auth.Native.ExternalIdMigrationTest do
     assert extra("num") == %{}
     assert extra("lou") == %{"theme" => "dark"}
 
-    refute "external_id" in List.flatten(
-             MigrationRepo.query!("SELECT name FROM pragma_table_info('macaw_auth_users')").rows
-           )
+    refute "external_id" in Database.columns(MigrationRepo, "macaw_auth_users")
   end
 
   describe "the sections of spec 12" do
@@ -222,11 +215,10 @@ defmodule Macaw.Auth.Native.ExternalIdMigrationTest do
 
       Ecto.Migrator.run(MigrationRepo, migrations, :up, to: throttle, log: false)
 
-      MigrationRepo.query!(
-        "INSERT INTO macaw_auth_users (id, username, source, roles, must_change_password, " <>
-          "extra, inserted_at, updated_at) VALUES (?, 'odd', 'nas', '[]', 0, ?, ?, ?)",
-        [Ecto.UUID.generate(), JSON.encode!(%{"external_id" => 42, "kept" => true}), now(), now()]
-      )
+      Database.insert_old_user!(MigrationRepo, Ecto.UUID.generate(), "odd", "nas", %{
+        "external_id" => 42,
+        "kept" => true
+      })
 
       Ecto.Migrator.run(MigrationRepo, migrations, :up, all: true, log: false)
       assert column("odd") == nil

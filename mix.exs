@@ -76,6 +76,8 @@ defmodule Macaw.Auth.MixProject do
       {:phoenix_live_view, "~> 1.0"},
       {:phoenix_pubsub, "~> 2.1"},
       {:ecto_sqlite3, "~> 0.17", only: :test},
+      # The suite on Postgres too (#89), when MACAW_AUTH_TEST_DB=postgres; never a host's.
+      {:postgrex, "~> 0.22.4", only: :test},
       {:stream_data, "~> 1.1", only: :test},
       # Docs for Hex (macaw_compose#155); dev only.
       {:ex_doc, "~> 0.34", only: :dev, runtime: false},

@@ -9,6 +9,13 @@ File.mkdir_p!(tmp)
 
 migrations = Path.join(tmp, "migrations")
 
+# On Postgres, an empty database each run, so the migrations below run from nothing (#89).
+if Macaw.Auth.Test.Database.name() == :postgres do
+  config = Repo.config()
+  _ = Ecto.Adapters.Postgres.storage_down(config)
+  :ok = Ecto.Adapters.Postgres.storage_up(config)
+end
+
 Mix.shell(Mix.Shell.Quiet)
 
 Mix.Tasks.MacawAuth.Gen.Migration.run([
@@ -22,7 +29,9 @@ Mix.shell(Mix.Shell.IO)
 
 # Migrated over a plain pool, then restarted sandboxed: the sandbox has one
 # connection (SQLite allows one writer), which the migrator would contend for.
-{:ok, migrating} = Repo.start_link(pool: DBConnection.ConnectionPool, pool_size: 1)
+# SQLite allows one writer; Postgres needs a second connection for the migration lock.
+pool_size = if Macaw.Auth.Test.Database.name() == :postgres, do: 2, else: 1
+{:ok, migrating} = Repo.start_link(pool: DBConnection.ConnectionPool, pool_size: pool_size)
 Ecto.Migrator.run(Repo, migrations, :up, all: true, log: false)
 :ok = Supervisor.stop(migrating)
 {:ok, _} = Repo.start_link()

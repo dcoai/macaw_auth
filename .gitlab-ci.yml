@@ -117,6 +117,27 @@ test:
     # job's test run as evidence, so it runs right after it, in the same job.
     - mix surfex.status
 
+# The whole suite on Postgres too (#89), the database most hosts run: the generated migrations
+# from an empty database, in order, and #68's property among the rest. DatabaseTest asserts the
+# server's own version string, so a run that fell back to SQLite fails. No pipes in this
+# job's shell (the family's rule against SIGPIPE under pipefail). A pinned image, as above.
+test:postgres:
+  extends: .elixir
+  stage: test
+  services:
+    - name: postgres:17.11-alpine
+      alias: postgres
+    - name: gitlab.conet.yarina.org:5005/dco-tek/macaw/collpa/ci-ldap:309a2b786e6fa13b
+      alias: ldap
+  variables:
+    MIX_ENV: test
+    MACAW_AUTH_TEST_DB: postgres
+    MACAW_AUTH_LDAP_HOST: ldap
+    POSTGRES_HOST_AUTH_METHOD: trust
+    PGHOST: postgres
+  script:
+    - mix test
+
 # The throttle's model (spec/10 §7): `mix auth.verify` runs `mix extla.check` on
 # every model.
 models:

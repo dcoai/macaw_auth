@@ -824,11 +824,15 @@ defmodule Macaw.Auth.Native.SessionsTest do
       assert Sessions.complete_step(session.id, :password_change, now: at(3)) == :ok
       assert row(session).updated_at == at(2)
 
-      # JSON text on SQLite, as the column type stores an array of strings there.
+      # JSON text on SQLite, as the column type stores an array of strings there; an array on
+      # Postgres.
       %{rows: [[raw]]} =
-        Repo.query!("SELECT completed_steps FROM macaw_auth_sessions WHERE id = ?", [session.id])
+        Repo.query!(
+          Database.sql("SELECT completed_steps FROM macaw_auth_sessions WHERE id = ?"),
+          [Database.id(session.id)]
+        )
 
-      assert JSON.decode!(raw) == ["password_change"]
+      assert Database.array(raw) == ["password_change"]
     end
 
     @tag verifies: "auth-sessions-telemetry"

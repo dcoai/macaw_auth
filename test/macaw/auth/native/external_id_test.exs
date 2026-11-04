@@ -50,7 +50,9 @@ defmodule Macaw.Auth.Native.ExternalIdTest do
   end
 
   defp column(username) do
-    Repo.query!("SELECT external_id FROM macaw_auth_users WHERE username = ?", [username]).rows
+    Repo.query!(Database.sql("SELECT external_id FROM macaw_auth_users WHERE username = ?"), [
+      username
+    ]).rows
   end
 
   @tag verifies: "directory-username-value"

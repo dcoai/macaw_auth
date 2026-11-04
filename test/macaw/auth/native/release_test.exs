@@ -112,10 +112,17 @@ defmodule Macaw.Auth.Native.ReleaseTest do
     # a dropped schema_migrations request. A new file is already in
     # rollback mode, so `:delete` takes no lock to set.
     setup %{tmp_dir: dir} do
-      db = Path.join(dir, "release.db")
       migrations = Path.expand("../../../../tmp/test/migrations", __DIR__)
 
-      repo = [database: db, pool_size: 1, journal_mode: :delete, busy_timeout: 10_000]
+      repo =
+        case Database.own_database("release_#{System.unique_integer([:positive])}", dir) do
+          options ->
+            on_exit(fn -> Database.drop_own_database(options) end)
+
+            if Database.postgres?(),
+              do: options,
+              else: options ++ [journal_mode: :delete, busy_timeout: 10_000]
+        end
 
       prelude = """
       Application.load(:macaw_auth)

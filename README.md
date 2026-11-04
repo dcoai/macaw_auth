@@ -70,4 +70,6 @@ plug :fetch_current_user
 
 **LiveView sockets.** `log_in/3` puts `live_socket_id` (`"macaw_auth_sessions:<session id>"`) in the session. With `:endpoint` configured, every revocation (`Macaw.Auth.revoke/2`, sign-out) broadcasts `"disconnect"` on it, so Phoenix drops the session's sockets; without it, the hooks' own guard still takes revoked pages away.
 
+**Tested on SQLite and Postgres.** `mix test` runs on SQLite with nothing installed; `MACAW_AUTH_TEST_DB=postgres mix test`, with `PGHOST` and friends, runs the same suite on Postgres, as CI does on every pipeline.
+
 Part of [Macaw](https://github.com/dcoai/macaw) (spec/00 §4, host libraries). Released on Hex.

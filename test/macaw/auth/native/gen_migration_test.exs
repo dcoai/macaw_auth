@@ -138,19 +138,11 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
     end)
   end
 
-  defp columns(table) do
-    Repo.query!("SELECT name FROM pragma_table_info('#{table}')").rows
-    |> List.flatten()
-    |> Enum.sort()
-  end
+  defp columns(table), do: Database.columns(Repo, table)
 
-  defp unique_index?(table, column) do
-    Repo.query!(
-      "SELECT \"unique\" FROM pragma_index_list('#{table}') WHERE name LIKE '%#{column}%'"
-    ).rows == [[1]]
-  end
+  defp unique_index?(table, column), do: Database.indexes(Repo, table, column) == [true]
 
-  # test_helper ran the generated migrations against SQLite: these are their tables.
+  # test_helper ran the generated migrations against this run's database: these are their tables.
   @tag verifies: "migrations-tables"
   test "the generated migrations made the tables the schemas read" do
     assert columns("macaw_auth_users") ==
@@ -166,30 +158,23 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
 
     assert unique_index?("macaw_auth_sessions", "token_hash")
 
-    assert [["macaw_auth_users", "CASCADE"]] =
-             Repo.query!(
-               "SELECT \"table\", on_delete FROM pragma_foreign_key_list('macaw_auth_sessions')"
-             ).rows
+    assert Database.foreign_keys(Repo, "macaw_auth_sessions") ==
+             [["macaw_auth_users", "CASCADE"]]
 
     assert columns("macaw_auth_recovery_codes") ==
              Enum.sort(~w(id user_id code_hash scheme key_id inserted_at))
 
     assert unique_index?("macaw_auth_recovery_codes", "user_id_code_hash")
 
-    assert [["macaw_auth_users", "CASCADE"]] =
-             Repo.query!(
-               "SELECT \"table\", on_delete FROM pragma_foreign_key_list('macaw_auth_recovery_codes')"
-             ).rows
+    assert Database.foreign_keys(Repo, "macaw_auth_recovery_codes") ==
+             [["macaw_auth_users", "CASCADE"]]
 
     assert columns("macaw_auth_throttle") == Enum.sort(~w(kind subject failures last_failure_ms))
     assert unique_index?("macaw_auth_throttle", "kind_subject")
     refute unique_index?("macaw_auth_throttle", "last_failure_ms")
 
-    assert Repo.query!(
-             "SELECT 1 FROM pragma_index_list('macaw_auth_throttle') WHERE name LIKE '%last_failure_ms%'"
-           ).rows == [[1]]
-
-    assert Repo.query!("SELECT 1 FROM pragma_foreign_key_list('macaw_auth_throttle')").rows == []
+    assert Database.indexes(Repo, "macaw_auth_throttle", "last_failure_ms") == [false]
+    assert Database.foreign_keys(Repo, "macaw_auth_throttle") == []
   end
 
   # Each section's own text, beside the hints inside it.
@@ -239,38 +224,32 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
                    fn -> Migration.run(["--migrations-path", Path.join(dir, "none")]) end
     end
 
-    defp column(table, name) do
-      Repo.query!(
-        "SELECT \"notnull\", dflt_value FROM pragma_table_info('#{table}') WHERE name = ?",
-        [name]
-      ).rows
-    end
+    defp column(table, name), do: Database.column(Repo, table, name)
 
     @tag verifies: "auth-migrations-files"
-    test "the columns' nulls and defaults, the user index, and arrays on SQLite", %{dir: dir} do
+    test "the columns' nulls and defaults, the user index, and arrays", %{dir: dir} do
       not_null = fn table, names ->
-        for name <- names, do: assert([[1, _]] = column(table, name), "#{table}.#{name}")
+        for name <- names, do: assert({true, _} = column(table, name), "#{table}.#{name}")
       end
 
       not_null.("macaw_auth_users", ~w(username source roles must_change_password extra))
-      assert column("macaw_auth_users", "must_change_password") == [[1, "false"]]
-      assert [[0, nil]] = column("macaw_auth_users", "hashed_password")
+      assert column("macaw_auth_users", "must_change_password") == {true, "false"}
+      assert column("macaw_auth_users", "hashed_password") == {false, nil}
 
       not_null.(
         "macaw_auth_sessions",
         ~w(user_id token_hash second_factor_passed completed_steps last_used_at)
       )
 
-      assert column("macaw_auth_sessions", "second_factor_passed") == [[1, "true"]]
+      assert column("macaw_auth_sessions", "second_factor_passed") == {true, "true"}
       not_null.("macaw_auth_recovery_codes", ~w(user_id code_hash scheme))
-      assert column("macaw_auth_recovery_codes", "scheme") == [[1, "1"]]
+      assert column("macaw_auth_recovery_codes", "scheme") == {true, "1"}
       not_null.("macaw_auth_throttle", ~w(kind subject failures last_failure_ms))
 
-      assert Repo.query!(
-               "SELECT 1 FROM pragma_index_list('macaw_auth_sessions') WHERE name LIKE '%user_id%'"
-             ).rows == [[1]]
+      assert Database.indexes(Repo, "macaw_auth_sessions", "user_id") == [false]
 
-      # The arrays are {:array, :string}: JSON text here, a list again when read.
+      # The arrays are {:array, :string}: JSON text on SQLite, an array on Postgres, a list
+      # again when read.
       [users, sessions, _, throttle, external_id, _] =
         Migration.run(["--repo", "MyApp.Repo", "--migrations-path", dir])
 
@@ -280,7 +259,7 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
       assert File.read!(throttle) =~ "add :last_failure_ms, :bigint, null: false"
       # Nil for a local user.
       assert File.read!(external_id) =~ "add :external_id, :string\n"
-      assert [[0, nil]] = column("macaw_auth_users", "external_id")
+      assert column("macaw_auth_users", "external_id") == {false, nil}
 
       # Each table is its schema's, column for column.
       for schema <- [UserRecord, SessionRecord, RecoveryCodeRecord, ThrottleRecord] do
@@ -291,8 +270,10 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
       record = local_user!("ruth", "correct horse battery", %{roles: ["admin", "ops"]})
       assert Repo.get!(UserRecord, record.id).roles == ["admin", "ops"]
 
-      assert [[~s(["admin","ops"])]] =
+      assert [[stored]] =
                Repo.query!("SELECT roles FROM macaw_auth_users WHERE username = 'ruth'").rows
+
+      assert stored == if(Database.postgres?(), do: ["admin", "ops"], else: ~s(["admin","ops"]))
     end
 
     @tag verifies: "auth-migrations-missing"

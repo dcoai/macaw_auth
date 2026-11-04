@@ -14,7 +14,7 @@ defmodule Macaw.Auth.DataCase do
   using do
     quote do
       import Macaw.Auth.DataCase
-      alias Macaw.Auth.Test.Repo
+      alias Macaw.Auth.Test.{Database, Repo}
     end
   end
 
