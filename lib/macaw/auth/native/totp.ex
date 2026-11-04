@@ -166,7 +166,10 @@ defmodule Macaw.Auth.Native.Totp do
   @doc """
   What an enrollment page shows of a ticket of either purpose:
   `{:ok, %{secret, uri}}`, or `{:error, :invalid_ticket}` as
-  `open_ticket/3` refuses one. Option `:now`.
+  `open_ticket/3` refuses one. A `:chosen` ticket is shown only to its own
+  account's signed-in page: refused without option `:user`, or for another
+  user (#67). An `:owed` ticket has no session to bind to, so its bearer
+  sees it. Options `:now`, `:user`.
   """
   @spec enrollment(term(), keyword()) ::
           {:ok, %{secret: binary(), uri: String.t()}}
@@ -175,8 +178,18 @@ defmodule Macaw.Auth.Native.Totp do
     config = Config.get()
 
     with {:ok, term, record} <- open_ticket(ticket, [:owed, :chosen], opts),
+         :ok <- shown_to(term, opts[:user]),
          {:ok, secret} <- unseal(config, record.id, term.secret) do
       {:ok, enrollment(config, record, secret)}
+    end
+  end
+
+  defp shown_to(%{purpose: :owed}, _user), do: :ok
+
+  defp shown_to(%{purpose: :chosen, account_id: account_id}, user) do
+    case uuid(user) do
+      {:ok, ^account_id} -> :ok
+      _other -> {:error, :invalid_ticket}
     end
   end
 

@@ -54,7 +54,7 @@ the code that confirmed an enrollment at t0 is refused at t0
 - **owed at sign-in** (`:owed`): a user whom policy requires to enroll (`:required`, §7) gets **no session** at sign-in, but a ticket, and enrolls from the ticket alone (§3.2);
 - **chosen** (`:chosen`): a signed-in user chooses to enroll, on a page of the host's (its account page). `Macaw.Auth.Native.enroll_begin/2` (`user`, `opts`) begins: `{:ok, %{ticket, secret, uri}}`, the ticket for the page to keep, the secret, and the `otpauth://` URI for the page's QR code, its label `<issuer>:<username>` and its `issuer` the configured `totp_issuer`; `{:error, :already_enrolled}` for an enrolled user, `:disabled` for a disabled one, `:not_found` for no such user. `Macaw.Auth.Native.enroll_confirm/4` (`user`, `ticket`, `code`, `opts`) confirms behind the throttle: `{:ok, recovery_codes}`, or `{:error, :invalid_code | :throttled | :invalid_ticket}`, the ticket refused as §3.1 refuses one, and also when it is **another account's** than `user`'s.
 
-**What a page shows.** `Macaw.Auth.Native.enrollment/2` (`ticket`, `opts`) gives `{:ok, %{secret, uri}}` for a ticket of either purpose, so a reload shows the same secret and QR code (the holder of a ticket already holds its secret), or `{:error, :invalid_ticket}` (§3.1).
+**What a page shows.** `Macaw.Auth.Native.enrollment/2` (`ticket`, `opts`) gives `{:ok, %{secret, uri}}` for a ticket of either purpose, so a reload shows the same secret and QR code, or `{:error, :invalid_ticket}` (§3.1), a `:chosen` ticket only given `user:`, its own account (§3.1).
 
 **Confirming** (`Macaw.Auth.Native.Totp.enroll_confirm/3`, behind the throttle in both ways in) checks the code against the ticket's secret (the window, §1) and then, in one transaction, **writes the ticket's sealed secret to the row as it is**, with `totp_enabled_at` and the confirming code's step (so the code can't then sign in, §2), and makes ten recovery codes, shown once and never retrievable again (§6). **The write is conditional** on the account being neither enrolled nor disabled (`UPDATE … WHERE id = ? AND totp_enabled_at IS NULL AND disabled_at IS NULL`): of two confirmations of one ticket racing each other, exactly one enrolls, and the other, like a confirmation of an account disabled meanwhile, is `{:error, :invalid_ticket}`. A wrong code is `{:error, :invalid_code}`, and changes nothing.
 
@@ -82,6 +82,8 @@ an enrolled user's new session owes :second_factor
 
 ### 3.1 The enrollment ticket {#auth-totp-ticket}
 
+**Who a ticket is bound to** (#67). **A `:chosen` ticket is bound to its account:** a signed-in page holds it, so `enrollment/2` shows it only with `user:` that account (a `%User{}`, a row or an id), and `enroll_confirm/4` confirms it only for that user; without `user:`, or for another user, it is `{:error, :invalid_ticket}`, so a ticket another signed-in user gets hold of shows them nothing of the pending secret, which they would hold for good once its owner confirms. **An `:owed` ticket is bound to its bearer:** its account has no session to bind to, so holding it is the proof, and it needs no `user:`.
+
 `Macaw.Auth.Native.Ticket` is what carries an enrollment between its pages.
 - **Its internal form is a term,** `%{account_id, purpose, issued_at, secret}`: the account's id, the purpose (`:owed` or `:chosen`), the issue time in unix seconds (the `:now` option's, else the clock's), and **the pending secret, sealed as it would be at rest** (§4, bound to the account), so a confirmation writes it to the row unchanged.
 - **Sealed at the edge.** The term is encoded (`:erlang.term_to_binary/1`) and sealed with `Macaw.Auth.Native.Seal` (§4) under the key derived from the configured `sealing_key`, its associated data **`"macaw_auth enrollment_ticket"`**: those sealed bytes are the ticket, and **only they ever leave the process.** The associated data sets it apart from every other sealed value, so a stored TOTP secret, or anything else sealed under the same key, never passes for a ticket.
@@ -101,8 +103,12 @@ ttl_seconds() is 600; a ticket issued at t0 shows its secret at t0 + 599 s and i
 a ticket with its last byte flipped, its term sealed with the totp_secret associated data, its term sealed under another key, its first 20 bytes, "", nil and 42 are each {:error, :invalid_ticket} for enrollment/2 and enroll_second_factor/3, and the account stays unenrolled
 ```
 
+```test:ticket-chosen-bound
+a :chosen ticket of user A shows its secret given user A, and is {:error, :invalid_ticket} given user B, given no user, and given junk; an :owed ticket shows without a user, and with any
+```
+
 ```test:ticket-purpose
-an :owed ticket at enroll_confirm/4 and a :chosen one at enroll_second_factor/3, each with a valid code, are {:error, :invalid_ticket} and enroll nothing; enrollment/2 shows either
+an :owed ticket at enroll_confirm/4 and a :chosen one at enroll_second_factor/3, each with a valid code, are {:error, :invalid_ticket} and enroll nothing; enrollment/2 shows either, the :chosen one given its user
 ```
 
 ```test:ticket-spent

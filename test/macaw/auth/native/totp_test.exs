@@ -156,7 +156,9 @@ defmodule Macaw.Auth.Native.TotpTest do
       user = user!()
       {:ok, %{ticket: ticket, secret: secret, uri: uri}} = Native.enroll_begin(user, now: @t0)
       assert byte_size(secret) == 20
-      assert Native.enrollment(ticket, now: at(60)) == {:ok, %{secret: secret, uri: uri}}
+
+      assert Native.enrollment(ticket, now: at(60), user: user) ==
+               {:ok, %{secret: secret, uri: uri}}
 
       assert uri ==
                "otpauth://totp/Test%20App:#{user.username}?secret=" <>

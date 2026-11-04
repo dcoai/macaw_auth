@@ -136,12 +136,49 @@ defmodule Macaw.Auth.Native.TicketTest do
       assert Native.enroll_second_factor(chosen_ticket, Totp.code(chosen_secret, @t0), now: @t0) ==
                {:error, :invalid_ticket}
 
-      # A page shows either.
-      assert {:ok, %{secret: ^chosen_secret}} = Native.enrollment(chosen_ticket, now: @t0)
+      # A page shows either, the chosen one given its user.
+      assert {:ok, %{secret: ^chosen_secret}} =
+               Native.enrollment(chosen_ticket, now: @t0, user: chosen)
+
       assert {:ok, %{secret: ^owed_secret}} = Native.enrollment(owed_ticket, now: @t0)
 
       assert row(owed).totp_enabled_at == nil
       assert row(chosen).totp_enabled_at == nil
+    end
+
+    @tag verifies: "ticket-chosen-bound"
+    test "a chosen ticket shows only to its own account; an owed one to its bearer (#67)" do
+      user = fn name ->
+        "#{name}#{System.unique_integer([:positive])}"
+        |> local_user!("correct horse")
+        |> Native.to_user()
+      end
+
+      {owner, other} = {user.("owner"), user.("other")}
+      {:ok, %{ticket: ticket, secret: secret}} = Native.enroll_begin(owner, now: @t0)
+
+      for shown <- [owner, owner.id] do
+        assert {:ok, %{secret: ^secret}} = Native.enrollment(ticket, now: @t0, user: shown)
+      end
+
+      for refused <- [
+            [user: other],
+            [user: other.id],
+            [],
+            [user: nil],
+            [user: "junk"],
+            [user: 42]
+          ] do
+        assert Native.enrollment(ticket, [now: @t0] ++ refused) == {:error, :invalid_ticket},
+               inspect(refused)
+      end
+
+      owed = owing!()
+      {:ok, owed_ticket} = Native.enrollment_ticket(owed, now: @t0)
+      assert {:ok, %{secret: owed_secret}} = Native.enrollment(owed_ticket, now: @t0)
+
+      assert {:ok, %{secret: ^owed_secret}} =
+               Native.enrollment(owed_ticket, now: @t0, user: other)
     end
 
     @tag verifies: "ticket-from-alone"

@@ -248,7 +248,8 @@ defmodule Macaw.Auth.Native do
   @doc """
   What an enrollment page shows of a ticket, of either purpose:
   `{:ok, %{secret, uri}}`, the `otpauth://` URI for its QR code, or
-  `{:error, :invalid_ticket}` (`Macaw.Auth.Native.Totp.enrollment/2`).
+  `{:error, :invalid_ticket}` (`Macaw.Auth.Native.Totp.enrollment/2`). A
+  `:chosen` ticket needs option `user:`, the signed-in user it was begun for.
   """
   @impl Macaw.Auth.Backend
   @spec enrollment(term(), keyword()) ::
@@ -286,7 +287,7 @@ defmodule Macaw.Auth.Native do
   Begins an enrollment `user` chooses (a signed-in user's account page):
   `{:ok, %{ticket, secret, uri}}`, the ticket (purpose `:chosen`) for the
   page to keep, and the secret and `otpauth://` URI to show; a reload
-  shows the ticket's again with `enrollment/2`. Nothing is stored until
+  shows the ticket's again with `enrollment/2`, given `user:`. Nothing is stored until
   `enroll_confirm/4`. `{:error, :already_enrolled | :not_found |
   :disabled}`. See `Macaw.Auth.Native.Totp.enroll_begin/3`.
   """
