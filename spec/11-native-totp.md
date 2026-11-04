@@ -155,6 +155,18 @@ The secret leaves `Macaw.Auth.Native.Totp` only from `enroll_begin/3` and `enrol
 property: for up to five users, after beginning enrollment the stored column is nil, and after confirming it contains neither the secret nor its Base32 or Base64, and no column of their row contains the secret or its Base32
 ```
 
+**Re-sealed at verification** (#62): a TOTP code that verifies a secret not under the current key (an older listed key's, or format 1) moves it to the current key, **by an update conditional on the sealed value it read**, so a row reset or re-enrolled meanwhile is left as it now is, and the verification stands either way. Only a TOTP code does this: a recovery code never reads the secret. Tickets aren't re-sealed: they live ten minutes and open under any listed key.
+
+**What is under which key:** `Macaw.Auth.Native.second_factor_keys/0` (`Macaw.Auth.Native.Totp.key_report/0`) answers `{:ok, %{keys: [%{key_id, current, secrets, recovery_codes}], not_listed: %{secrets, recovery_codes}, plain: %{recovery_codes}}}`, `keys` one per listed key, the current first, `key_id` in hex, which shows nothing of the key; `not_listed` what no listed key reads; `plain` the codes of scheme 1, under no key (§6). `{:error, :second_factor_unavailable}` on a key fault. `mix macaw_auth.user second-factor-keys` prints it ([13 §3](13-native-users.md#auth-users-commands)). It reads every enrolled row, so it is an operator's command, not a page's.
+
+```test:seal-reseal
+a secret under key A verified under [B, A] is afterwards under B, and verifies under [B]; a wrong code moves nothing; a format-1 value moves too; a secret already under the current key is not rewritten; a row changed between the read and the write keeps what it was changed to, and the code still verifies
+```
+
+```test:seal-key-report
+with users under A, B and neither, and recovery codes under A, B and scheme 1, second_factor_keys under [B, A] counts each by key with B current, and the rest under not_listed and plain; second-factor-keys prints the same; a key fault is {:error, :second_factor_unavailable}; no answer holds a key or a secret
+```
+
 ```test:seal-key-list
 a TOTP secret sealed under key A verifies under [B, A]; under [B] it is {:error, :second_factor_unavailable}, logged, never a raise; a format-1 value sealed under A verifies under [B, A]; a new enrollment under [B, A] is sealed with B's key id; a ticket issued under A opens under [B, A] and not under [B]; a list with a bad key is a key fault
 ```
@@ -185,6 +197,21 @@ with no sealing_key, enroll_begin is {:error, :second_factor_unavailable}, logge
 
 ```test:second-factor-unavailable
 an enrolled user's session, after the sealing key changes, verifies a right code as {:error, :second_factor_unavailable}; with no key, enrollment of any ticket and enroll_begin are too
+```
+
+### 4.1 Rotating the key {#auth-totp-rotate}
+
+A key rotates with no user locked out. The procedure, with no restart beyond those it names:
+1. **List the new key first:** `sealing_key: [new, old]`, and restart. Everything new is sealed and hashed under `new`; everything old still reads.
+2. **Let the secrets move:** each enrolled user's next TOTP code re-seals theirs. `second-factor-keys` shows how many remain under `old`.
+3. **Replace the recovery codes under `old`:** a code can't be re-hashed, since nothing holds it. A user with `recovery_codes` under `old` regenerates (`regenerate_recovery_codes/2`). Removing the key voids any left: the user still signs in by TOTP, but those codes no longer work.
+4. **Deal with who doesn't come back:** a user who doesn't sign in stays under `old`. Wait, or `reset-second-factor` them, and they enroll again.
+5. **Remove `old`** once the report shows nothing under it, and restart. A row still under it answers `:second_factor_unavailable`, logged, and never a wrong code.
+
+**A leaked key** is the case that doesn't wait: if the table may have been read with it, every secret under it must be treated as read, and re-sealing a leaked secret under a new key still leaves it leaked. List the new key, `reset-second-factor` every user under the old one, and remove it. Letting secrets move at their own pace is for routine rotation.
+
+```test:seal-rotate
+the procedure end to end: enrolled under A; [B, A]; a verification moves the secret; regenerated codes are under B; the report shows nothing under A; [B]: the user signs in with a code and with a recovery code
 ```
 
 ## 5. Verifying a code {#auth-totp-verify}

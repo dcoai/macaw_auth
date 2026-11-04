@@ -192,6 +192,19 @@ defmodule Macaw.Auth.Native.Seal do
 
   def unseal(_other, _keys, _aad), do: {:error, :wrong_key}
 
+  @doc """
+  The derived key among `keys` that `sealed` is under, bound to `aad`, or `nil`
+  when none reads it: what a report of sealed rows asks.
+  """
+  @spec under(binary(), [binary()], binary()) :: binary() | nil
+  def under(sealed, keys, aad),
+    do: Enum.find(keys, &match?({:ok, _}, unseal(sealed, &1, aad)))
+
+  @doc "Whether `sealed` carries `key`'s id: a value in format 2, under that key."
+  @spec carries?(binary(), binary()) :: boolean()
+  def carries?(<<2, id::binary-4, _rest::binary>>, key), do: id == key_id(key)
+  def carries?(_other, _key), do: false
+
   defp open(keys, iv, tag, ciphertext, aad) do
     Enum.find_value(keys, {:error, :wrong_key}, fn key ->
       case :crypto.crypto_one_time_aead(:aes_256_gcm, key, iv, ciphertext, aad, tag, false) do

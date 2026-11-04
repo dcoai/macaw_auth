@@ -95,6 +95,7 @@ with no user, an empty or nil password is {:error, :no_password}, an empty or mi
 | `password NAME` | the password set (`set_password/3`): `{"ok": true, "password_set": NAME}` |
 | `roles NAME R…` | the roles replaced (`set_roles/2`): `{"ok": true, "roles_set": NAME, "roles": [R…]}` |
 | `reset-second-factor NAME` | the second factor cleared and the sessions revoked (`admin_reset/2`): `{"ok": true, "second_factor_reset": NAME}` |
+| `second-factor-keys` | what is under which sealing key, for retiring one ([11 §4.1](11-native-totp.md#auth-totp-rotate)): one object per listed key, `{key_id, current, secrets, recovery_codes}`, then `{not_listed: {secrets, recovery_codes}}` and `{plain_recovery_codes}` |
 
 - **NAME in an answer is the stored username,** lower case.
 - **A role is a word, not a flag:** `add` needs at least one `--role`, and `roles` at least one role; a role that is empty or starts with `-` is a usage error, and one the rule refuses ([06 §5](06-native-sources.md#auth-user-record)) answers its error.

@@ -344,6 +344,13 @@ defmodule Macaw.Auth.Native do
           {:ok, [String.t()]} | {:error, :not_enrolled | :second_factor_unavailable}
   defdelegate regenerate_recovery_codes(user, opts \\ []), to: Totp
 
+  @doc """
+  What is under which sealing key, for retiring one: `Macaw.Auth.Native.Totp.key_report/0`.
+  """
+  @spec second_factor_keys() ::
+          {:ok, map()} | {:error, :second_factor_unavailable}
+  defdelegate second_factor_keys(), to: Totp, as: :key_report
+
   @doc "How many unspent recovery codes the user has."
   @spec recovery_codes_left(User.t() | term()) :: non_neg_integer()
   defdelegate recovery_codes_left(user), to: Totp

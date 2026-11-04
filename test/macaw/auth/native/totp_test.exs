@@ -389,6 +389,8 @@ defmodule Macaw.Auth.Native.TotpTest do
       code = fn seconds -> Totp.code(secret, DateTime.add(@t0, seconds)) end
       now = fn seconds -> [now: DateTime.add(@t0, seconds)] end
 
+      {still_under_a, a_secret, _codes} = enrolled!()
+
       configure!(sealing_key: [@b, @a])
       assert Totp.verify(user, code.(300), now.(300)) == :ok
 
@@ -396,7 +398,7 @@ defmodule Macaw.Auth.Native.TotpTest do
       configure!(sealing_key: [@b])
 
       assert ExUnit.CaptureLog.capture_log(fn ->
-               assert Totp.verify(user, code.(600), now.(600)) ==
+               assert Totp.verify(still_under_a, Totp.code(a_secret, at(600)), now: at(600)) ==
                         {:error, :second_factor_unavailable}
              end) =~ "does not unseal with the configured sealing_key"
 
@@ -483,6 +485,171 @@ defmodule Macaw.Auth.Native.TotpTest do
 
       configure!(sealing_key: [@b])
       assert Totp.verify(user, fresh) == :ok
+    end
+  end
+
+  # A repo in which another writer changes the row's sealed secret just after a step is
+  # claimed, so a re-seal's read is stale by its write.
+  defmodule InterleavingRepo do
+    alias Macaw.Auth.Test.Repo
+
+    @sealed_meanwhile "changed meanwhile"
+
+    def sealed_meanwhile, do: @sealed_meanwhile
+
+    def update_all(query, updates) do
+      result = Repo.update_all(query, updates)
+
+      if Keyword.has_key?(updates, :set) and Keyword.has_key?(updates[:set], :totp_last_step) do
+        Repo.update_all(UserRecord, set: [totp_secret_sealed: @sealed_meanwhile])
+      end
+
+      result
+    end
+
+    defdelegate get(queryable, id), to: Repo
+    defdelegate get_by(queryable, clauses), to: Repo
+    defdelegate one(query), to: Repo
+    defdelegate all(query), to: Repo
+  end
+
+  describe "rotating the sealing key" do
+    @a :crypto.strong_rand_bytes(32)
+    @b :crypto.strong_rand_bytes(32)
+
+    defp under?(user, key) do
+      id = Seal.key_id(Seal.key!(key))
+      match?(<<2, ^id::binary-4, _::binary>>, row(user).totp_secret_sealed)
+    end
+
+    @tag verifies: "seal-reseal"
+    test "a verification moves a secret to the current key, conditional on the row (#62)" do
+      configure!(sealing_key: @a)
+      {user, secret, [recovery | _]} = enrolled!()
+      assert under?(user, @a)
+
+      configure!(sealing_key: [@b, @a])
+
+      # A wrong code moves nothing, nor does a recovery code, which never reads the secret.
+      window = for seconds <- [270, 300, 330], do: Totp.code(secret, at(seconds))
+      wrong = Enum.find(~w(000000 000001 000002 000003), &(&1 not in window))
+      assert Totp.verify(user, wrong, now: at(300)) == {:error, :invalid_code}
+      assert Totp.verify(user, recovery, now: at(300)) == :ok
+      before = row(user).totp_secret_sealed
+      refute under?(user, @b)
+
+      assert Totp.verify(user, Totp.code(secret, at(600)), now: at(600)) == :ok
+      assert under?(user, @b)
+      refute row(user).totp_secret_sealed == before
+
+      # Under the current key already: not rewritten.
+      moved = row(user).totp_secret_sealed
+      assert Totp.verify(user, Totp.code(secret, at(900)), now: at(900)) == :ok
+      assert row(user).totp_secret_sealed == moved
+
+      # The old key can now go.
+      configure!(sealing_key: [@b])
+      assert Totp.verify(user, Totp.code(secret, at(1200)), now: at(1200)) == :ok
+
+      # Format 1 moves too, under the current key.
+      old = format_1(secret, Seal.key!(@b), "macaw_auth totp_secret " <> user.id)
+      Repo.update_all(where(UserRecord, id: ^user.id), set: [totp_secret_sealed: old])
+      assert Totp.verify(user, Totp.code(secret, at(1500)), now: at(1500)) == :ok
+      assert under?(user, @b)
+
+      # A row changed between the read and the write keeps what it was changed to.
+      configure!(sealing_key: [@a, @b])
+      refute under?(user, @a)
+
+      config = Macaw.Auth.Native.Config.get()
+      Macaw.Auth.Native.Config.put(%{config | repo: InterleavingRepo})
+      assert Totp.verify(user, Totp.code(secret, at(1800)), now: at(1800)) == :ok
+      Macaw.Auth.Native.Config.put(config)
+
+      assert row(user).totp_secret_sealed == InterleavingRepo.sealed_meanwhile()
+    end
+
+    @tag verifies: "seal-key-report"
+    test "the report counts what is under which key, by key, and shows no key (#62)" do
+      configure!(sealing_key: @a)
+      {under_a, _secret, _codes} = enrolled!()
+
+      configure!(sealing_key: @b)
+      {under_b, _secret, _codes} = enrolled!()
+
+      lost = :crypto.strong_rand_bytes(32)
+      configure!(sealing_key: lost)
+      {_under_neither, _secret, _codes} = enrolled!()
+
+      # Two codes of scheme 1, and only one left of B's.
+      Repo.insert!(
+        struct(RecoveryCodeRecord,
+          user_id: under_a.id,
+          code_hash: :crypto.hash(:sha256, "ABCDEFGHJK"),
+          scheme: 1
+        )
+      )
+
+      Repo.insert!(
+        struct(RecoveryCodeRecord,
+          user_id: under_b.id,
+          code_hash: :crypto.hash(:sha256, "BCDEFGHJKL"),
+          scheme: 1
+        )
+      )
+
+      configure!(sealing_key: [@b, @a])
+      hex = &Base.encode16(Seal.key_id(Seal.key!(&1)), case: :lower)
+
+      assert Native.second_factor_keys() ==
+               {:ok,
+                %{
+                  keys: [
+                    %{key_id: hex.(@b), current: true, secrets: 1, recovery_codes: 10},
+                    %{key_id: hex.(@a), current: false, secrets: 1, recovery_codes: 10}
+                  ],
+                  not_listed: %{secrets: 1, recovery_codes: 10},
+                  plain: %{recovery_codes: 2}
+                }}
+
+      {:ok, report} = Native.second_factor_keys()
+
+      for key <- [@a, @b, Seal.key!(@a), Seal.key!(@b)] do
+        refute inspect(report) =~ Base.encode16(key, case: :lower)
+      end
+
+      assert {:ok, objects} = Macaw.Auth.Native.UserCommands.run(["second-factor-keys"], nil, [])
+
+      assert objects ==
+               report.keys ++
+                 [%{not_listed: report.not_listed}, %{plain_recovery_codes: 2}]
+
+      configure!(sealing_key: nil)
+
+      assert ExUnit.CaptureLog.capture_log(fn ->
+               assert Native.second_factor_keys() == {:error, :second_factor_unavailable}
+
+               assert {:error, "the sealing key can't be read" <> _} =
+                        Macaw.Auth.Native.UserCommands.run(["second-factor-keys"], nil, [])
+             end) =~ "sealing_key is not set"
+    end
+
+    @tag verifies: "seal-rotate"
+    test "the procedure: a key rotates with no one locked out (#62)" do
+      configure!(sealing_key: @a)
+      {user, secret, _codes} = enrolled!()
+
+      configure!(sealing_key: [@b, @a])
+      assert Totp.verify(user, Totp.code(secret, at(300)), now: at(300)) == :ok
+      assert {:ok, [code, second | _]} = Native.regenerate_recovery_codes(user)
+
+      assert {:ok, %{keys: [%{current: true, secrets: 1}, old]}} = Native.second_factor_keys()
+      assert %{current: false, secrets: 0, recovery_codes: 0} = old
+
+      configure!(sealing_key: [@b])
+      assert Totp.verify(user, Totp.code(secret, at(600)), now: at(600)) == :ok
+      assert Totp.verify(user, code) == :ok
+      assert Totp.verify(user, second) == :ok
     end
   end
 

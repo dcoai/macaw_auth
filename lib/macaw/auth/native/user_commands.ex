@@ -11,6 +11,7 @@ defmodule Macaw.Auth.Native.UserCommands do
       password NAME
       roles NAME R…
       reset-second-factor NAME
+      second-factor-keys
 
   and the release's `bootstrap NAME --role R` (`bootstrap/3`).
 
@@ -30,7 +31,8 @@ defmodule Macaw.Auth.Native.UserCommands do
   alias Macaw.Auth.Native.{Config, Hasher, UserRecord}
 
   @usage "list | add NAME --role R [--role R…] | disable NAME | enable NAME | " <>
-           "delete NAME | password NAME | roles NAME R… | reset-second-factor NAME"
+           "delete NAME | password NAME | roles NAME R… | reset-second-factor NAME | " <>
+           "second-factor-keys"
 
   @doc "The commands' usage, as an error names it after `usage: `."
   @spec usage() :: String.t()
@@ -131,6 +133,8 @@ defmodule Macaw.Auth.Native.UserCommands do
   defp parse(["delete", name]) when name != "", do: {:ok, {:delete, name}}
   defp parse(["password", name]) when name != "", do: {:ok, {:password, name}}
 
+  defp parse(["second-factor-keys"]), do: {:ok, :second_factor_keys}
+
   defp parse(["reset-second-factor", name]) when name != "",
     do: {:ok, {:reset_second_factor, name}}
 
@@ -223,6 +227,21 @@ defmodule Macaw.Auth.Native.UserCommands do
 
       nil ->
         {:error, no_user(name)}
+    end
+  end
+
+  defp command(:second_factor_keys, _password, _opts) do
+    case Native.second_factor_keys() do
+      {:ok, report} ->
+        {:ok,
+         report.keys ++
+           [
+             %{not_listed: report.not_listed},
+             %{plain_recovery_codes: report.plain.recovery_codes}
+           ]}
+
+      {:error, :second_factor_unavailable} ->
+        {:error, "the sealing key can't be read: the second factor is unavailable"}
     end
   end
 

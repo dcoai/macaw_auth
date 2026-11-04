@@ -139,7 +139,8 @@ defmodule Macaw.Auth.Native.UserCommandsTest do
 
       assert UserCommands.usage() ==
                "list | add NAME --role R [--role R…] | disable NAME | enable NAME | " <>
-                 "delete NAME | password NAME | roles NAME R… | reset-second-factor NAME"
+                 "delete NAME | password NAME | roles NAME R… | reset-second-factor NAME | " <>
+                 "second-factor-keys"
 
       word = "frobnicate#{System.unique_integer([:positive])}"
       assert {:error, "usage: " <> _} = run([word, word])

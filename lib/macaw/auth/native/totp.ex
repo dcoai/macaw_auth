@@ -271,10 +271,93 @@ defmodule Macaw.Auth.Native.Totp do
     with {:ok, secret} <- unseal(config, record.id, record.totp_secret_sealed),
          {:ok, step} <- matching_step(secret, code, now, record.totp_last_step),
          :ok <- claim_step(config.repo, record.id, step) do
-      :ok
+      reseal(config, record, secret)
     else
       {:error, :second_factor_unavailable} = unavailable -> unavailable
       _ -> {:error, :invalid_code}
+    end
+  end
+
+  # A secret under an older key moves to the current one at a verification that proves it
+  # (#62), so the old key can go. Conditional on the sealed value read: a row re-enrolled
+  # or reset meanwhile is left as it now is, and the code was good either way.
+  defp reseal(%Config{repo: repo} = config, record, secret) do
+    with {:ok, key} <- key(config),
+         sealed = record.totp_secret_sealed,
+         false <- Seal.carries?(sealed, key) do
+      query = where(UserRecord, [u], u.id == ^record.id and u.totp_secret_sealed == ^sealed)
+      repo.update_all(query, set: [totp_secret_sealed: Seal.seal(secret, key, aad(record.id))])
+      :ok
+    else
+      _current -> :ok
+    end
+  end
+
+  @doc """
+  What is under which sealing key, for retiring one (#62): `{:ok, report}`,
+  or `{:error, :second_factor_unavailable}` on a key fault. `report.keys` has
+  one entry per listed key, the current one first: its `key_id` (hex, which
+  shows nothing of the key), the TOTP `secrets` and the `recovery_codes` under
+  it. `report.not_listed` is what no listed key reads, and `report.plain` the
+  recovery codes made before they were keyed, under no key at all.
+  """
+  @spec key_report() ::
+          {:ok,
+           %{
+             keys: [
+               %{
+                 key_id: String.t(),
+                 current: boolean(),
+                 secrets: non_neg_integer(),
+                 recovery_codes: non_neg_integer()
+               }
+             ],
+             not_listed: %{secrets: non_neg_integer(), recovery_codes: non_neg_integer()},
+             plain: %{recovery_codes: non_neg_integer()}
+           }}
+          | {:error, :second_factor_unavailable}
+  def key_report do
+    %Config{repo: repo} = config = Config.get()
+
+    with {:ok, keys} <- keys(config),
+         {:ok, recovery_keys} <- recovery_keys(config) do
+      secrets =
+        repo.all(
+          from(u in UserRecord,
+            where: not is_nil(u.totp_secret_sealed),
+            select: {u.id, u.totp_secret_sealed}
+          )
+        )
+        |> Enum.frequencies_by(fn {id, sealed} -> Seal.under(sealed, keys, aad(id)) end)
+
+      codes =
+        repo.all(
+          from(c in RecoveryCodeRecord,
+            group_by: [c.scheme, c.key_id],
+            select: {c.scheme, c.key_id, count(c.id)}
+          )
+        )
+
+      ids = Enum.map(recovery_keys, &Seal.key_id/1)
+      keyed = for {2, id, n} <- codes, reduce: %{}, do: (acc -> Map.update(acc, id, n, &(&1 + n)))
+
+      {:ok,
+       %{
+         keys:
+           for {key, id, position} <- Enum.zip([keys, ids, 0..(length(keys) - 1)]) do
+             %{
+               key_id: Base.encode16(Seal.key_id(key), case: :lower),
+               current: position == 0,
+               secrets: Map.get(secrets, key, 0),
+               recovery_codes: Map.get(keyed, id, 0)
+             }
+           end,
+         not_listed: %{
+           secrets: Map.get(secrets, nil, 0),
+           recovery_codes: keyed |> Map.drop(ids) |> Map.values() |> Enum.sum()
+         },
+         plain: %{recovery_codes: for({1, _id, n} <- codes, reduce: 0, do: (acc -> acc + n))}
+       }}
     end
   end
 
