@@ -617,22 +617,21 @@ defmodule Macaw.Auth.Native do
   end
 
   @doc """
-  Replaces a local user's roles with `roles`, a list of non-empty strings:
-  `{:ok, record}`, or `{:error, :not_found | :not_local | :invalid_roles}`.
+  Replaces a local user's roles with `roles`, a list of roles by
+  `UserRecord.valid_role?/1`: `{:ok, record}`, or
+  `{:error, :not_found | :not_local | :invalid_roles}`.
   A directory user's roles are re-derived from the directory at each
   sign-in (`Macaw.Auth.Native.Provision`), so they are never set here.
   """
   @spec set_roles(String.t(), [String.t()]) ::
           {:ok, UserRecord.t()} | {:error, :not_found | :not_local | :invalid_roles}
   def set_roles(username, roles) do
-    with :ok <- if(roles?(roles), do: :ok, else: {:error, :invalid_roles}),
+    with :ok <- if(UserRecord.valid_roles?(roles), do: :ok, else: {:error, :invalid_roles}),
          {:ok, record} <- fetch_user(username),
          :ok <- local(Config.get(), record) do
       update(record, %{roles: roles})
     end
   end
-
-  defp roles?(roles), do: is_list(roles) and Enum.all?(roles, &filled?/1)
 
   defp fetch_user(username) do
     case get_user(username) do

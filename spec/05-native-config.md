@@ -78,7 +78,7 @@ a throttled attempt emits %{count: 1} with %{result: :error, reason: :throttled,
 | `session_idle_days` | how long a session may go unused ([09 §3](09-native-sessions.md#auth-sessions-touch)) | 14 | an integer in 1..3650 |
 | `session_max_days` | how old a session may grow from its sign-in, however often it is used ([09 §3](09-native-sessions.md#auth-sessions-touch), #31): the host's intent, set wrong it expires sessions early, never extends one | nil (no bound) | nil, or an integer in 1..3650 |
 | `totp_issuer` | the name an authenticator app shows ([11 §3](11-native-totp.md#auth-totp-enroll)) | `"Macaw"` | a non-empty string without a colon (it prefixes the otpauth label) |
-| `totp_required` | whether policy requires a second factor ([11 §7](11-native-totp.md#auth-totp-policy)) | false | `false`, `true`, or a non-empty list of non-empty role names |
+| `totp_required` | whether policy requires a second factor ([11 §7](11-native-totp.md#auth-totp-policy)) | false | `false`, `true`, or a non-empty list of roles by the one rule ([06 §5](06-native-sources.md#auth-user-record)) |
 | `sealing_key` | what TOTP secrets are sealed with ([11 §4](11-native-totp.md#auth-totp-seal)) | nil | a binary of at least 32 bytes, or `{module, function, args}` |
 
 - **An unknown key is a fault:** `":shade: is not a Macaw.Auth.Native setting"`.

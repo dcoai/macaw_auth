@@ -40,7 +40,7 @@ defmodule Macaw.Auth.Native.Source.Ldap.Config do
   one service account, so its password is the struct's one `bind_password`.
   """
 
-  alias Macaw.Auth.Native.Settings
+  alias Macaw.Auth.Native.{Settings, UserRecord}
   alias Macaw.Auth.Native.Source.Ldap
   alias Macaw.Auth.Native.Source.Ldap.Filter
 
@@ -389,7 +389,8 @@ defmodule Macaw.Auth.Native.Source.Ldap.Config do
   end
 
   # Roles are strings: an atom is written as its name, never the reverse.
-  defp roles(role) when is_binary(role) and role != "", do: {:ok, [role]}
+  defp roles(role) when is_binary(role),
+    do: if(UserRecord.valid_role?(role), do: {:ok, [role]}, else: :error)
 
   defp roles(role) when is_atom(role) and role not in [nil, true, false],
     do: roles(Atom.to_string(role))

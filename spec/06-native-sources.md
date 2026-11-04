@@ -104,7 +104,7 @@ ann signs in with mail and cn, then with neither: her row keeps her email and di
 - **a row with that username that another source owns** (a local user, or another directory's) **is never taken over:** `{:error, :username_taken}`. A directory that happens to have an `owner` entry doesn't become the local `owner`;
 - **a disabled row stays refused,** `{:error, :disabled}`, whatever the directory says, and is left as it is;
 - **a directory username that isn't a valid one** is `{:error, :invalid_username}`, and no row is made;
-- **two first sign-ins at once:** the second insert fails on the unique username; it re-reads, once, and uses the row the other made. **Any other insert failure is the entry's** (a value the users table can't hold): `{:error, :invalid_entry}`, the sign-in refused and logged naming the directory and the fields, never their values (#21).
+- **two first sign-ins at once:** the second insert fails on the unique username; it re-reads, once, and uses the row the other made. **Any other failure, of an insert or of a later sign-in's update, is the entry's** (a value the users table can't hold, a host source's role the rule of §5 refuses): `{:error, :invalid_entry}`, the sign-in refused, the row left as it was, and logged naming the directory and the fields, never their values (#21, #68).
 
 ```test:provision-first
 a directory user's first sign-in makes a row with source "nas", no hash, the directory's display name and roles, and extra %{"groups" => ["staff"]}; the next sign-in finds the same row (one row in all)
@@ -134,11 +134,29 @@ a directory username "Bad User" is refused :invalid_credentials and no row is ma
 
 `Macaw.Auth.Native.UserRecord` is a row of `macaw_auth_users` ([12](12-native-migrations.md)):
 - **`username` is stored normalized** and unique. `Macaw.Auth.Native.UserRecord.normalize_username/1` trims and lower-cases **ASCII only** (`String.downcase(name, :ascii)`: a Unicode fold admits U+212A KELVIN SIGN as `k`, so a distinct directory name would become `kate`, #34), then requires **1–64 characters of `a-z 0-9 . _ @ + -`, starting with a letter or digit:** `{:ok, name}` or `{:error, :invalid_username}`. Nothing else is rewritten, so two distinct inputs never become one user, and `Alice` and `alice ` are one user on every database without a case-insensitive collation;
-- `hashed_password` is nil for a directory user; `source` names the owning source (`"local"` by default); `roles` a list of strings (`[]`); `disabled_at` set means refused; `must_change_password` (false); `external_id` a directory user's id (§6), nil for a local user; `extra` (`%{}`) holds what a source knows beyond these (an LDAP DN, email) and the host's own fields;
+- `hashed_password` is nil for a directory user; `source` names the owning source (`"local"` by default); `roles` a list of roles by the rule below (`[]`); `disabled_at` set means refused; `must_change_password` (false); `external_id` a directory user's id (§6), nil for a local user; `extra` (`%{}`) holds what a source knows beyond these (an LDAP DN, email) and the host's own fields;
 - `totp_secret_sealed`, `totp_enabled_at` and `totp_last_step` are the second factor's ([11](11-native-totp.md)): only `Macaw.Auth.Native.Totp` writes them, each by a conditional update, and `changeset/2` never casts them;
 - **`hashed_password` is never cast either** (#31): a password changes only through the backend (`create_user/1`, `set_password/3`, `change_password/3`, which put it as a change), so a host can't write a hash past the revocations a change must make;
 - `hashed_password` and `totp_secret_sealed` are redacted from inspection;
-- `Macaw.Auth.Native.UserRecord.changeset/2` casts the rest but `external_id`, which only `Macaw.Auth.Native.Provision` writes, requires `username` and `source`, normalizes the username (an invalid one is the error `"must be 1–64 of a-z 0-9 . _ @ + -"`) and checks it unique.
+- `Macaw.Auth.Native.UserRecord.changeset/2` casts the rest but `external_id`, which only `Macaw.Auth.Native.Provision` writes, requires `username`, `source` and `roles`, normalizes the username (an invalid one is the error `"must be 1–64 of a-z 0-9 . _ @ + -"`) and checks it unique;
+- **the rule for a role, stated here once** (#68): `Macaw.Auth.Native.UserRecord.valid_role?/1`, a string, non-empty, of **at most 64 bytes,** with **no leading or trailing whitespace and no control characters** (and valid text). Roles decide authorization, and `"admin "` is a role no policy names, a quiet way for a policy not to apply. **Every writer of roles uses it:** the changeset (`"must be non-empty strings of at most 64 bytes, with no surrounding whitespace or control characters"` on `:roles`, also for a `nil`, never an adapter's raise), `set_roles/2` (`:invalid_roles`, [13 §1](13-native-users.md#auth-users-api)), provisioning (`:invalid_entry`, §4), and at parse a source's `role_mapping` and `default_role` ([07](07-native-ldap.md)) and `totp_required`'s list ([05 §2](05-native-config.md#auth-native-config)). Fixed limits, not settings;
+- **a display name** is **at most 255 bytes, with no control characters** (and valid text): the changeset's error on `:display_name` otherwise (`"must be at most 255 bytes, with no control characters"`). **A directory's value is display only, so it never refuses a sign-in:** `UserRecord.fit_display_name/1` drops its control characters and cuts it to 255 bytes on a character boundary, and what holds no text is as a directory that didn't return it (§4). No fault shows the value.
+
+```test:role-rule
+[""], ["admin "], [" admin"], ["a\nb"], nil, a role of 65 bytes, and bytes that aren't text are each an error on :roles from create_user and :invalid_roles from set_roles where it can say so, and refused in role_mapping, default_role and totp_required; ["admin"], a 64-byte role and [] are accepted by both; the message holds no value
+```
+
+```test:role-display-any-value
+property: any value of roles and of display_name through create_user answers {:ok, record} or {:error, changeset} with the error on that field, never a raise
+```
+
+```test:display-name-rule
+a display name of 256 bytes or holding a control character is an error on :display_name, one of 255 bytes is stored
+```
+
+```test:display-name-directory
+a directory display name of 300 bytes is stored cut to at most 255 on a character boundary, at first sign-in and at a later one; control characters are dropped; bytes that aren't text keep the row's name; each signs in
+```
 
 ```test:username-normalize-ascii
 KATE is kate; the Kelvin sign before "ate", a dotted capital I, a long s, a combining accent and a full-width k are each :invalid_username

@@ -194,7 +194,7 @@ defmodule Macaw.Auth.Native.ChainTest do
     end
 
     defdelegate insert(changeset), to: Repo
-    defdelegate update!(changeset), to: Repo
+    defdelegate update(changeset), to: Repo
   end
 
   # Each section's own text, beside the hints inside it.

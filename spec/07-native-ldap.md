@@ -89,7 +89,7 @@ groups %{base_dn: "cn=g", bind_dn: "cn=svc", bind_password: "hunter2-groups"} on
 - **`role_mapping`**, a map of group (CN or DN) to a role or a list of roles; it is kept as a list of `{group, [role]}`;
 - **`default_role`**, a role or a list, for a user no mapping matched; kept as a list.
 
-**Roles are strings:** an atom role is written as its name, never the reverse. A mapping value that isn't a role or a non-empty list of them is `"…role_mapping: must map group names to a role or a list of roles"`; an empty `default_role` is `"…default_role: must be a role or a list of roles"`.
+**Roles are strings,** each by the one rule ([06 §5](06-native-sources.md#auth-user-record)): an atom role is written as its name, never the reverse. A mapping value that isn't a role or a non-empty list of them is `"…role_mapping: must map group names to a role or a list of roles"`; an empty `default_role` is `"…default_role: must be a role or a list of roles"`.
 
 ```test:ldap-config-strings
 a source with string keys and type "ldap", a search with a literal bind password, groups with member_attr "memberUid", role_mapping %{"admins" => ["admin", "operator"], "staff" => "viewer"} and default_role "guest" parses to search %{base_dn, filter: "(uid={username})", bind_dn}, groups %{from: :search, …}, mapping [{"admins", ["admin", "operator"]}, {"staff", ["viewer"]}] and default_role ["guest"]

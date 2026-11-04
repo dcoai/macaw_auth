@@ -21,7 +21,7 @@ change_password with "" or nil is :no_password, with "a\0b" :password_nul, of a 
 ```
 
 - `Macaw.Auth.Native.set_password/3`: **a local user's** new password, hashed with the configured hasher, and **every session of theirs revoked** (reason `:password_changed`), so whoever held the old password is signed out. `{:error, :not_local}` for a directory user, whose password the directory checks and is never set here; `{:error, :no_password}` for nil or `""`; **`{:error, :password_nul | :password_too_long}`** for a password the hasher can't hold whole ([08 §1](08-native-hashers.md#auth-hasher-behavior)), the stored hash untouched; `{:error, :not_found}`;
-- `Macaw.Auth.Native.set_roles/2`: **a local user's** roles replaced, a list of non-empty strings (`{:error, :invalid_roles}` otherwise). `{:error, :not_local}` for a directory user, whose roles are re-derived from the directory at each sign-in ([06 §4](06-native-sources.md#auth-provision)); `{:error, :not_found}`.
+- `Macaw.Auth.Native.set_roles/2`: **a local user's** roles replaced, a list of roles by the one rule ([06 §5](06-native-sources.md#auth-user-record); `{:error, :invalid_roles}` otherwise). `{:error, :not_local}` for a directory user, whose roles are re-derived from the directory at each sign-in ([06 §4](06-native-sources.md#auth-provision)); `{:error, :not_found}`.
 
 A user is local when their `source` is the configured `Password` source's name (`"local"` when none is configured), as `create_user/1` makes them.
 
@@ -97,7 +97,7 @@ with no user, an empty or nil password is {:error, :no_password}, an empty or mi
 | `reset-second-factor NAME` | the second factor cleared and the sessions revoked (`admin_reset/2`): `{"ok": true, "second_factor_reset": NAME}` |
 
 - **NAME in an answer is the stored username,** lower case.
-- **A role is a word, not a flag:** `add` needs at least one `--role`, and `roles` at least one role; a role that is empty or starts with `-` is a usage error.
+- **A role is a word, not a flag:** `add` needs at least one `--role`, and `roles` at least one role; a role that is empty or starts with `-` is a usage error, and one the rule refuses ([06 §5](06-native-sources.md#auth-user-record)) answers its error.
 - **The errors:** `"no user named NAME"` (a valid NAME only, §3.1), also when a directory user is deleted between the command and its answer, never a crash; `"NAME's roles come from the directory SOURCE"` and `"NAME's password is checked by the directory SOURCE"` for a directory user; a changeset's errors on one line, `"username: has already been taken"`; for a missing password, `"set VAR to the password (it is never read from the command line)"`; for any other shape of words, `"usage: "` and the commands (`Macaw.Auth.Native.UserCommands.usage/0`).
 - **Words are matched as strings;** nothing typed becomes an atom ([macaw_host 03 §1](https://github.com/dcoai/macaw_host/blob/main/spec/03-release.md#host-release-protocol)).
 

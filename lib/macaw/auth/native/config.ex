@@ -46,7 +46,7 @@ defmodule Macaw.Auth.Native.Config do
   `:persistent_term` for `get/0`.
   """
 
-  alias Macaw.Auth.Native.{Hasher, Seal, Settings, Source}
+  alias Macaw.Auth.Native.{Hasher, Seal, Settings, Source, UserRecord}
 
   @enforce_keys [:repo, :hasher, :sources]
   @derive {Inspect, except: [:sealing_key]}
@@ -140,7 +140,7 @@ defmodule Macaw.Auth.Native.Config do
   defp required(required) when is_boolean(required), do: {:ok, required}
 
   defp required(roles) when is_list(roles) do
-    if roles != [] and Enum.all?(roles, &(is_binary(&1) and &1 != "")),
+    if roles != [] and UserRecord.valid_roles?(roles),
       do: {:ok, roles},
       else: {:error, "totp_required: a list of roles must be non-empty role names (strings)"}
   end

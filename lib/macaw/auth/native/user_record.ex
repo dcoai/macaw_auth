@@ -59,6 +59,70 @@ defmodule Macaw.Auth.Native.UserRecord do
   @type t :: %__MODULE__{}
 
   @username ~r/\A[a-z0-9][a-z0-9._@+-]{0,63}\z/
+  @role_bytes 64
+  @display_name_bytes 255
+  @control ~r/[[:cntrl:]]/u
+
+  @role_words "must be non-empty strings of at most #{@role_bytes} bytes, " <>
+                "with no surrounding whitespace or control characters"
+  @display_name_words "must be at most #{@display_name_bytes} bytes, with no control characters"
+
+  @doc """
+  The one rule for a role, used by every writer of roles (#68): a string,
+  non-empty, of at most 64 bytes, with no leading or trailing whitespace
+  and no control characters. A role differing from a real one only by
+  whitespace is a role no policy names, a quiet way for a policy not to
+  apply.
+  """
+  @spec valid_role?(term()) :: boolean()
+  def valid_role?(role) when is_binary(role) do
+    role != "" and byte_size(role) <= @role_bytes and printable?(role) and
+      String.trim(role) == role
+  end
+
+  def valid_role?(_other), do: false
+
+  @doc "Whether `roles` is a list of which each is a `valid_role?/1`."
+  @spec valid_roles?(term()) :: boolean()
+  def valid_roles?(roles) when is_list(roles),
+    do: not List.improper?(roles) and Enum.all?(roles, &valid_role?/1)
+
+  def valid_roles?(_other), do: false
+
+  @doc """
+  A directory's display name made fit for the row: display only, so it is
+  never a reason to refuse a sign-in. Control characters are dropped, and a
+  value past 255 bytes is cut on a character boundary. What holds no text
+  (nil, bytes that aren't text, nothing left) is nil, as a directory that
+  didn't return it.
+  """
+  @spec fit_display_name(term()) :: String.t() | nil
+  def fit_display_name(value) when is_binary(value) do
+    if String.valid?(value) do
+      case @control |> Regex.replace(value, "") |> cut(@display_name_bytes) do
+        "" -> nil
+        fit -> fit
+      end
+    end
+  end
+
+  def fit_display_name(_other), do: nil
+
+  # The longest prefix of whole characters within `room` bytes.
+  defp cut(text, room) when byte_size(text) <= room, do: text
+  defp cut(text, room), do: cut(text, room, [])
+
+  defp cut(text, room, kept) do
+    case String.next_grapheme(text) do
+      {grapheme, rest} when byte_size(grapheme) <= room ->
+        cut(rest, room - byte_size(grapheme), [grapheme | kept])
+
+      _end_or_too_long ->
+        kept |> Enum.reverse() |> IO.iodata_to_binary()
+    end
+  end
+
+  defp printable?(text), do: String.valid?(text) and not Regex.match?(@control, text)
 
   @doc """
   A username trimmed and lower-cased: `{:ok, name}`, or
@@ -80,7 +144,9 @@ defmodule Macaw.Auth.Native.UserRecord do
   A changeset for a new or changed user; the username is normalized. The
   password hash is never cast (#31): a password changes only through the
   backend (`create_user/1`, `set_password/3`, `change_password/3`), which
-  revokes the sessions a change must end.
+  revokes the sessions a change must end. Roles and the display name are
+  held to their rules, the fault an error on the field, never an adapter's
+  raise, and never showing the value (#68).
   """
   @spec changeset(t(), map()) :: Ecto.Changeset.t()
   def changeset(record, attrs) do
@@ -89,14 +155,35 @@ defmodule Macaw.Auth.Native.UserRecord do
       :username,
       :display_name,
       :source,
-      :roles,
       :disabled_at,
       :must_change_password,
       :extra
     ])
-    |> validate_required([:username, :source])
+    # By default a cast drops empty strings from a list, so [""] would read as no role at all.
+    |> cast(castable_roles(attrs), [:roles], empty_values: [])
+    |> validate_required([:username, :source, :roles])
+    |> validate_change(:roles, &roles_fault/2)
+    |> validate_change(:display_name, &display_name_fault/2)
     |> normalize()
     |> unique_constraint(:username)
+  end
+
+  # An improper list raises inside `cast/4`; as a value that isn't a list it is its error.
+  defp castable_roles(%{roles: [_ | _] = roles} = attrs),
+    do: if(List.improper?(roles), do: %{attrs | roles: :not_a_list}, else: attrs)
+
+  defp castable_roles(%{"roles" => [_ | _] = roles} = attrs),
+    do: if(List.improper?(roles), do: %{attrs | "roles" => :not_a_list}, else: attrs)
+
+  defp castable_roles(attrs), do: attrs
+
+  defp roles_fault(:roles, roles),
+    do: if(valid_roles?(roles), do: [], else: [roles: @role_words])
+
+  defp display_name_fault(:display_name, name) do
+    if byte_size(name) <= @display_name_bytes and printable?(name),
+      do: [],
+      else: [display_name: @display_name_words]
   end
 
   defp normalize(changeset) do
