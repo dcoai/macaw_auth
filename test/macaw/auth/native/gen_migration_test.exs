@@ -172,7 +172,7 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
              ).rows
 
     assert columns("macaw_auth_recovery_codes") ==
-             Enum.sort(~w(id user_id code_hash scheme inserted_at))
+             Enum.sort(~w(id user_id code_hash scheme key_id inserted_at))
 
     assert unique_index?("macaw_auth_recovery_codes", "user_id_code_hash")
 

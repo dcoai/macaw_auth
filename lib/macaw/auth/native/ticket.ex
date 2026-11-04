@@ -59,11 +59,12 @@ defmodule Macaw.Auth.Native.Ticket do
   end
 
   @doc """
-  Opens a ticket under `key` at `now` (unix seconds): `{:ok, ticket}`, the term, or
+  Opens a ticket under `key`, or whichever of a list of keys it was sealed
+  with, at `now` (unix seconds): `{:ok, ticket}`, the term, or
   `{:error, :invalid_ticket}` when it doesn't authenticate, isn't a
   ticket, or was issued `ttl_seconds/0` or more before `now`.
   """
-  @spec open(binary(), term(), integer()) :: {:ok, t()} | {:error, :invalid_ticket}
+  @spec open(binary() | [binary()], term(), integer()) :: {:ok, t()} | {:error, :invalid_ticket}
   def open(key, ticket, now) when is_binary(ticket) and is_integer(now) do
     with {:ok, plain} <- Seal.unseal(ticket, key, @aad),
          # Authenticated, so it is a term this module made: decoding it

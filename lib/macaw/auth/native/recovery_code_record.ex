@@ -9,7 +9,8 @@ defmodule Macaw.Auth.Native.RecoveryCodeRecord do
     row made before #61, good until it is spent). The code itself is shown
     to the user once and never written. A code is 50 bits, so a plain hash
     falls to an offline search of a copied table; a keyed one, without the
-    key, offers nothing to search.
+    key, offers nothing to search. `key_id` says which key a scheme 2 row is
+    under (`Macaw.Auth.Native.Seal.key_id/1`), since a hash can't.
   - A code is spent by deleting its row, conditionally (`DELETE … WHERE
     user_id = ? AND ...`, its hash under its scheme), so two submissions of
     one code can't both find it; `(user_id, code_hash)` is unique.
@@ -31,6 +32,7 @@ defmodule Macaw.Auth.Native.RecoveryCodeRecord do
     belongs_to(:user, Macaw.Auth.Native.UserRecord)
     field(:code_hash, :binary, redact: true)
     field(:scheme, :integer, default: 2)
+    field(:key_id, :binary)
 
     timestamps()
   end

@@ -318,6 +318,47 @@ defmodule Macaw.Auth.Native.ConfigTest do
     end
   end
 
+  @tag verifies: "native-config-key-required"
+  test "a list of sealing keys is judged key by key, and reading it calls its functions (#62)" do
+    good = String.duplicate("k", 32)
+
+    assert {:ok, %Config{sealing_key: [^good, ^good]} = config} =
+             parse(sealing_key: [good, good])
+
+    refute inspect(config) =~ good
+
+    assert {:ok, %Config{sealing_key: [{__MODULE__, :good_key, []}]}} =
+             parse(sealing_key: [{__MODULE__, :good_key, []}])
+
+    assert parse(sealing_key: [good, "short"]) ==
+             {:error, "sealing_key: must be at least 32 bytes"}
+
+    for fault <- [[], [nil], [good, nil], [[good]], [good | good], [42]] do
+      assert {:error, "sealing_key: must be a binary" <> _ = message} =
+               parse(sealing_key: fault)
+
+      refute message =~ good
+    end
+
+    previous = Application.get_env(:macaw_auth, Macaw.Auth.Native)
+    on_exit(fn -> Application.put_env(:macaw_auth, Macaw.Auth.Native, previous) end)
+
+    Application.put_env(:macaw_auth, Macaw.Auth.Native,
+      repo: @repo,
+      sealing_key: [good, {__MODULE__, :short_key, []}]
+    )
+
+    assert {:error, message} = Config.load()
+    assert message =~ "short_key/0 did not return"
+
+    Application.put_env(:macaw_auth, Macaw.Auth.Native,
+      repo: @repo,
+      sealing_key: [good, {__MODULE__, :good_key, []}]
+    )
+
+    assert {:ok, %Config{}} = Config.load()
+  end
+
   # Each section's own text, beside the hints inside it.
   describe "the sections of spec 05 and 06" do
     @tag verifies: "auth-native-config"

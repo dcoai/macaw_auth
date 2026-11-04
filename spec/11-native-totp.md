@@ -132,17 +132,18 @@ a refused ticket counts nothing; five wrong codes on an owed ticket count 5 on {
 
 `Macaw.Auth.Native.Seal` seals what must not be read back from the table, the TOTP secret, and what leaves the process to come back, the enrollment ticket (§3.1, under its own associated data), with **AES-256-GCM** (OTP's `:crypto`):
 - **the key** is the configured `sealing_key` ([05 §2](05-native-config.md#auth-native-config)): a binary of at least 32 bytes, or `{module, function, args}` returning one, **called at each use** (so a host can keep it in its data directory, or derive it from its `secret_key_base`, without this library depending on how; no dependency on macaw_host). `Macaw.Auth.Native.Seal.min_bytes/0` is 32;
+- **a list rotates it** (#62): `sealing_key` may be a non-empty list of keys, each of those forms, **the current one first.** A seal uses the first, and everything sealed reads under any listed key. A fault in any listed key is a key fault, below;
 - **derived, not used as is:** `Macaw.Auth.Native.Seal.key!/1` gives the AES key as **HMAC-SHA256 of a fixed label (`"macaw_auth sealing v1"`) under the configured key,** so a host may pass a longer secret it also uses elsewhere and the two uses never share a key;
 - **bound to its row:** the associated data is `"macaw_auth totp_secret "` followed by **the user's id,** so a sealed secret copied onto another user's row does not unseal there;
-- **the format:** `<<1, iv::12 bytes, tag::16 bytes, ciphertext>>`, the first byte a version so a later scheme can be told apart, and **a fresh random IV for every seal** (`Macaw.Auth.Native.Seal.seal/3`);
-- `Macaw.Auth.Native.Seal.unseal/3` gives `{:ok, plaintext}`, or `{:error, :wrong_key}` for anything that fails to authenticate: a different key, a tampered value, another row's value, garbage.
+- **the format:** `<<2, key id::4 bytes, iv::12 bytes, tag::16 bytes, ciphertext>>`, the first byte a version so a later scheme can be told apart, and **a fresh random IV for every seal** (`Macaw.Auth.Native.Seal.seal/3`). **The key id** (`Macaw.Auth.Native.Seal.key_id/1`) is the first 4 bytes of HMAC-SHA256 of `"macaw_auth key id"` under the derived key, and unsealing tries the key it names. **Format 1,** `<<1, iv, tag, ciphertext>>`, is what an earlier release wrote: it has no id, so each listed key is tried, and it is never written;
+- `Macaw.Auth.Native.Seal.unseal/3`, under a key or a list of keys, gives `{:ok, plaintext}`, or `{:error, :wrong_key}` for anything that fails to authenticate: a different key, a tampered value, another row's value, garbage.
 
 **A key fault is loud, and a value, never a wrong code** (#21). It is **logged as an error,** `"macaw_auth: the second factor is unavailable: "` and the fault, naming the fault and **never the key**, and answered **`{:error, :second_factor_unavailable}`** by `enroll_begin/3`, `open_ticket/3`, `enrollment/2`, `enroll_confirm/3` and `verify/3`, and through them by the backend's second-factor calls ([01 §2.7](01-contract.md#auth-backend-verify), [§2.10](01-contract.md#auth-backend-enroll)), never as `:invalid_code` or `:invalid_ticket` and never a raise on a request. `Macaw.Auth.Native.Seal.key/1` answers the key as a value; `Seal.key!/1`, its twin, raises `Macaw.Auth.Native.SealingKeyError` with the same words for a host that asks for the raise. The faults:
 - **a missing key** at first use, with the second factor optional (a policy that requires it refuses a missing key at boot, [05 §2](05-native-config.md#auth-native-config)): `"… sealing_key is not set; …"`;
 - **a function's result** that isn't a binary of 32 bytes: `"… sealing_key <Module>.<function>/<arity> did not return a binary of at least 32 bytes"` (its arguments are never shown: they may hold a secret);
 - **a function that isn't defined** (its module not loaded, or no function of that name and arity): `"… sealing_key <Module>.<function>/<arity> is not defined"`, checked before it is called (#64), since calling it would raise a report printing the call and its arguments. A function that is defined and raises is the host's code failing, and raises: the host passes the function a name to look up, never the secret itself;
 - **a short literal key** would be raised too, but the configuration already refuses it ([05 §2](05-native-config.md#auth-native-config));
-- **a stored secret that doesn't unseal** with the configured key: `"a stored TOTP secret does not unseal with the configured sealing_key: the key has changed since it was sealed, or the row was altered"`. An operator's fault, not a wrong code: logged as an error, so it is seen, rather than every enrolled user being silently told their code was wrong.
+- **a stored secret that doesn't unseal** with the configured key: `"a stored TOTP secret does not unseal with the configured sealing_key: the key has changed since it was sealed and isn't listed, or the row was altered"`. An operator's fault, not a wrong code: logged as an error, so it is seen, rather than every enrolled user being silently told their code was wrong.
 
 ```test:seal-key-undefined
 Seal.key of an undefined module's function, of an undefined function, and of a defined function at the wrong arity is {:error, "sealing_key <Module>.<function>/1 is not defined"}; reading the configuration (load) answers the same, prefixed, as a value, never a raise; neither holds the argument
@@ -152,6 +153,14 @@ The secret leaves `Macaw.Auth.Native.Totp` only from `enroll_begin/3` and `enrol
 
 ```test:seal-never-stored
 property: for up to five users, after beginning enrollment the stored column is nil, and after confirming it contains neither the secret nor its Base32 or Base64, and no column of their row contains the secret or its Base32
+```
+
+```test:seal-key-list
+a TOTP secret sealed under key A verifies under [B, A]; under [B] it is {:error, :second_factor_unavailable}, logged, never a raise; a format-1 value sealed under A verifies under [B, A]; a new enrollment under [B, A] is sealed with B's key id; a ticket issued under A opens under [B, A] and not under [B]; a list with a bad key is a key fault
+```
+
+```test:seal-key-list-any
+property: a value sealed under any of a list of keys unseals under the list to the same value, and under the list without that key is {:error, :wrong_key}
 ```
 
 ```test:seal-fresh-iv
@@ -191,7 +200,7 @@ a recovery code passes an enrolled user's session's second factor through verify
 ## 6. Recovery codes {#auth-totp-recovery}
 
 - **Ten codes,** each **ten characters of an alphabet without look-alikes** (`23456789ABCDEFGHJKLMNPQRSTUVWXYZ`: no 0, O, 1 or I), 32 symbols so a random byte's low five bits pick one without bias (50 bits a code). They are shown in two groups of five, `ABCDE-FGHJK`, and accepted in any case and spacing (§1).
-- **Stored only as a hash keyed under the sealing key** (#61): HMAC-SHA256 of the normalized code under a key derived from `sealing_key` as the sealing key is (§4), under its own label, `"macaw_auth recovery_code"` (`Macaw.Auth.Native.Seal.recovery_key/1`, `recovery_hash/2`), one row each in `macaw_auth_recovery_codes` (`Macaw.Auth.Native.RecoveryCodeRecord`), `(user_id, code_hash)` unique. **Keyed, because a code is only 50 bits:** a user has ten and any one wins, so a plain hash in a copied table is an offline search of about 2^46 hashes, and a thief holding a password then passes the second factor, the attack it exists for. Without the key, a copy offers nothing to search. **The codes are bound to the key:** under another one, none verifies, each refused `:invalid_code`.
+- **Stored only as a hash keyed under the sealing key** (#61): HMAC-SHA256 of the normalized code under a key derived from `sealing_key` as the sealing key is (§4), under its own label, `"macaw_auth recovery_code"` (`Macaw.Auth.Native.Seal.recovery_key/1`, `recovery_hash/2`), one row each in `macaw_auth_recovery_codes` (`Macaw.Auth.Native.RecoveryCodeRecord`), `(user_id, code_hash)` unique. **Keyed, because a code is only 50 bits:** a user has ten and any one wins, so a plain hash in a copied table is an offline search of about 2^46 hashes, and a thief holding a password then passes the second factor, the attack it exists for. Without the key, a copy offers nothing to search. **The codes are bound to the key:** under another one, none verifies, each refused `:invalid_code`. **A list reads them all** (§4): a new code is hashed under the current key, its row's `key_id` saying which key, and a code hashed under any listed key verifies.
 - **Rows made before this** hold a plain SHA-256, and no migration can rehash them, having no code to hash, and replacing them at a sign-in would void what users wrote down. **A row's `scheme` says which it holds,** 1 (SHA-256, every row there at the migration, [12 §2](12-native-migrations.md#auth-migrations-files)) or 2 (the keyed hash, every new code); **a scheme-1 row is accepted until it is spent.** Users should regenerate their codes, which retires scheme 1: a copy of the table made while they stand can still be searched.
 - **A code is spent by deleting its row, conditionally** (one `DELETE … WHERE user_id = ? AND …`, matching the code's hash under the row's own scheme): it either happens or doesn't, so two submissions of one code can't both find it. A table rather than a list in a column, which would need a read, a change and a compare-and-set write of the whole list.
 - `Macaw.Auth.Native.recovery_codes_left/1` (`Macaw.Auth.Native.Totp.recovery_codes_left/1`) counts the unspent ones (0 for an id that isn't a UUID).
@@ -203,6 +212,10 @@ enrollment gives ten distinct codes matching [2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{5}
 
 ```test:recovery-bound-to-key
 after the sealing key changes, an enrolled user's recovery code is {:error, :invalid_code}, not a raise, and stays unspent; under the first key again it verifies; with no key it is {:error, :second_factor_unavailable}, logged, and regenerate_recovery_codes the same
+```
+
+```test:recovery-key-list
+a recovery code made under key A verifies under [B, A] and is spent; under [B] it is {:error, :invalid_code}; codes regenerated under [B, A] are hashed under B, each row's key_id B's
 ```
 
 ```test:recovery-scheme-1

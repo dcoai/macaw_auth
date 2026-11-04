@@ -33,7 +33,8 @@ defmodule Macaw.Auth.Native.Config do
     (`second_factor: :required`).
   - `sealing_key`: what TOTP secrets are sealed with at rest
     (`Macaw.Auth.Native.Seal`): a binary of at least 32 bytes, or
-    `{module, function, args}` returning one. A literal shorter key is
+    `{module, function, args}` returning one, or to rotate it a non-empty
+    list of those, the current one first. A literal shorter key is
     refused here; a missing one, or a function's short result, at first
     use. Never shown by `inspect`.
 
@@ -170,11 +171,27 @@ defmodule Macaw.Auth.Native.Config do
        when is_atom(module) and is_atom(function) and is_list(args),
        do: {:ok, mfa}
 
+  # A list's first is the current key. Never nil inside: a key that isn't there can't be
+  # one to read under.
+  defp sealing_key([_ | _] = list) do
+    if not List.improper?(list) and not Enum.any?(list, &is_nil/1) do
+      Enum.reduce_while(list, {:ok, list}, fn key, ok ->
+        case sealing_key(key) do
+          {:ok, _key} when not is_list(key) -> {:cont, ok}
+          {:ok, _nested} -> {:halt, sealing_key(:not_a_key)}
+          fault -> {:halt, fault}
+        end
+      end)
+    else
+      sealing_key(:not_a_key)
+    end
+  end
+
   defp sealing_key(_other),
     do:
       {:error,
        "sealing_key: must be a binary of at least #{Seal.min_bytes()} bytes, " <>
-         "or {module, function, args} returning one"}
+         "or {module, function, args} returning one, or a non-empty list of those"}
 
   defp max_days(nil), do: {:ok, nil}
   defp max_days(days) when is_integer(days) and days in 1..3650, do: {:ok, days}
@@ -317,6 +334,10 @@ defmodule Macaw.Auth.Native.Config do
 
   defp function_key({_module, _function, _args} = source) do
     with {:ok, _key} <- Seal.key(source), do: :ok
+  end
+
+  defp function_key([_ | _] = list) do
+    with {:ok, _keys} <- Seal.keys(list), do: :ok
   end
 
   defp function_key(_literal_or_nil), do: :ok

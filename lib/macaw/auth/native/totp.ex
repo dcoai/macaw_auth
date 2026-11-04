@@ -152,8 +152,8 @@ defmodule Macaw.Auth.Native.Totp do
   def open_ticket(ticket, purposes, opts \\ []) do
     config = Config.get()
 
-    with {:ok, key} <- key(config),
-         {:ok, %{purpose: purpose} = term} <- Ticket.open(key, ticket, now(opts)),
+    with {:ok, keys} <- keys(config),
+         {:ok, %{purpose: purpose} = term} <- Ticket.open(keys, ticket, now(opts)),
          true <- purpose in purposes,
          {:ok, record} <- eligible(config, load(config, term.account_id), purpose) do
       {:ok, term, record}
@@ -324,8 +324,8 @@ defmodule Macaw.Auth.Native.Totp do
   # keyed hash stays good until it is spent, since no migration can rehash a code it
   # never had.
   defp spend_recovery_code(%Config{repo: repo} = config, user_id, code) do
-    with {:ok, key} <- recovery_key(config) do
-      keyed = Seal.recovery_hash(code, key)
+    with {:ok, keys} <- recovery_keys(config) do
+      keyed = Enum.map(keys, &Seal.recovery_hash(code, &1))
       plain = :crypto.hash(:sha256, code)
 
       query =
@@ -333,7 +333,7 @@ defmodule Macaw.Auth.Native.Totp do
           RecoveryCodeRecord,
           [c],
           c.user_id == ^user_id and
-            ((c.scheme == 2 and c.code_hash == ^keyed) or
+            ((c.scheme == 2 and c.code_hash in ^keyed) or
                (c.scheme == 1 and c.code_hash == ^plain))
         )
 
@@ -430,6 +430,7 @@ defmodule Macaw.Auth.Native.Totp do
             user_id: user_id,
             code_hash: Seal.recovery_hash(code, key),
             scheme: 2,
+            key_id: Seal.key_id(key),
             inserted_at: at
           }
         )
@@ -532,30 +533,26 @@ defmodule Macaw.Auth.Native.Totp do
   # A key fault is the operator's, not a wrong code (#21): logged as an error naming it
   # (never the key), so it is seen, and answered `:second_factor_unavailable`, so no
   # enrolled user is told their code was wrong and no request crashes.
-  defp key(config) do
-    case Seal.key(config.sealing_key) do
-      {:ok, key} -> {:ok, key}
-      {:error, message} -> unavailable("config :macaw_auth, Macaw.Auth.Native: " <> message)
-    end
-  end
+  defp key(config), do: answered(Seal.key(config.sealing_key))
+  defp keys(config), do: answered(Seal.keys(config.sealing_key))
+  defp recovery_key(config), do: answered(Seal.recovery_key(config.sealing_key))
+  defp recovery_keys(config), do: answered(Seal.recovery_keys(config.sealing_key))
 
-  defp recovery_key(config) do
-    case Seal.recovery_key(config.sealing_key) do
-      {:ok, key} -> {:ok, key}
-      {:error, message} -> unavailable("config :macaw_auth, Macaw.Auth.Native: " <> message)
-    end
-  end
+  defp answered({:ok, _key} = ok), do: ok
+
+  defp answered({:error, message}),
+    do: unavailable("config :macaw_auth, Macaw.Auth.Native: " <> message)
 
   defp unseal(config, user_id, sealed) do
-    with {:ok, key} <- key(config) do
-      case Seal.unseal(sealed, key, aad(user_id)) do
+    with {:ok, keys} <- keys(config) do
+      case Seal.unseal(sealed, keys, aad(user_id)) do
         {:ok, secret} ->
           {:ok, secret}
 
         {:error, :wrong_key} ->
           unavailable(
             "a stored TOTP secret does not unseal with the configured sealing_key: " <>
-              "the key has changed since it was sealed, or the row was altered"
+              "the key has changed since it was sealed and isn't listed, or the row was altered"
           )
       end
     end

@@ -281,12 +281,15 @@ defmodule Mix.Tasks.MacawAuth.Gen.Migration do
       # row holds. 1 is the plain SHA-256 of the code, which every row already
       # here holds: no migration can rehash a code it never had, so each stays
       # good until it is spent. 2 is the HMAC-SHA256 under a key derived from
-      # the sealing key, which every new code is written with.
+      # the sealing key, which every new code is written with, and key_id says
+      # which key, since a hash can't: a key can be retired once nothing is
+      # under it.
       use Ecto.Migration
 
       def change do
         alter table(:macaw_auth_recovery_codes) do
           add :scheme, :integer, null: false, default: 1
+          add :key_id, :binary
         end
       end
     end

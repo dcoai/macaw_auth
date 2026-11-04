@@ -371,6 +371,121 @@ defmodule Macaw.Auth.Native.TotpTest do
 
   def key(value), do: value
 
+  # The format an earlier release wrote: no key id.
+  defp format_1(plaintext, key, aad) do
+    iv = :crypto.strong_rand_bytes(12)
+    {ciphertext, tag} = :crypto.crypto_one_time_aead(:aes_256_gcm, key, iv, plaintext, aad, true)
+    <<1, iv::binary-12, tag::binary-16, ciphertext::binary>>
+  end
+
+  describe "a list of sealing keys" do
+    @a :crypto.strong_rand_bytes(32)
+    @b :crypto.strong_rand_bytes(32)
+
+    @tag verifies: "seal-key-list"
+    test "reads under any listed key, seals under the first; a missing key is a fault (#62)" do
+      configure!(sealing_key: @a)
+      {user, secret, _codes} = enrolled!()
+      code = fn seconds -> Totp.code(secret, DateTime.add(@t0, seconds)) end
+      now = fn seconds -> [now: DateTime.add(@t0, seconds)] end
+
+      configure!(sealing_key: [@b, @a])
+      assert Totp.verify(user, code.(300), now.(300)) == :ok
+
+      # Not listed: a key fault, logged, never a raise and never a wrong code.
+      configure!(sealing_key: [@b])
+
+      assert ExUnit.CaptureLog.capture_log(fn ->
+               assert Totp.verify(user, code.(600), now.(600)) ==
+                        {:error, :second_factor_unavailable}
+             end) =~ "does not unseal with the configured sealing_key"
+
+      # A value in the format before key ids, under each of a list.
+      old = format_1(secret, Seal.key!(@a), "macaw_auth totp_secret " <> user.id)
+      Repo.update_all(where(UserRecord, id: ^user.id), set: [totp_secret_sealed: old])
+      configure!(sealing_key: [@b, @a])
+      assert Totp.verify(user, code.(900), now.(900)) == :ok
+
+      # A new enrollment is under the first.
+      other = user!()
+      {:ok, %{ticket: ticket, secret: pending}} = Native.enroll_begin(other, now: @t0)
+      {:ok, _codes} = Native.enroll_confirm(other, ticket, Totp.code(pending, @t0), now: @t0)
+      b_id = Seal.key_id(Seal.key!(@b))
+      assert <<2, ^b_id::binary-4, _::binary>> = row(other).totp_secret_sealed
+
+      # A ticket opens under any listed key, and not once its key is gone.
+      configure!(sealing_key: @a)
+      third = user!()
+      {:ok, %{ticket: ticket}} = Native.enroll_begin(third, now: @t0)
+      configure!(sealing_key: [@b, @a])
+      assert {:ok, _term, _record} = Totp.open_ticket(ticket, [:chosen], now: @t0)
+      configure!(sealing_key: [@b])
+      assert Totp.open_ticket(ticket, [:chosen], now: @t0) == {:error, :invalid_ticket}
+
+      # A bad key anywhere in the list is a key fault, by name.
+      configure!(sealing_key: [@b, {NoSuch.KeyModule, :key, ["argument-secret"]}])
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Totp.verify(user, code.(1200), now.(1200)) ==
+                   {:error, :second_factor_unavailable}
+        end)
+
+      assert log =~ "sealing_key NoSuch.KeyModule.key/1 is not defined"
+      refute log =~ "argument-secret"
+
+      for fault <- [[], [nil], ["short"], [[@a]], [@a | @b], ~c"not a key"] do
+        assert {:error, _message} = Seal.keys(fault), inspect(fault)
+      end
+    end
+
+    @tag verifies: "seal-key-list-any"
+    property "sealed under any of a list, it unseals under the list, and not without that key" do
+      check all(
+              keys <-
+                uniq_list_of(binary(length: 32), min_length: 1, max_length: 4),
+              at <- integer(0..3),
+              plaintext <- binary(),
+              aad <- binary(),
+              max_runs: 40
+            ) do
+        derived = Enum.map(keys, &Seal.key!/1)
+        key = Enum.at(derived, rem(at, length(derived)))
+        sealed = Seal.seal(plaintext, key, aad)
+
+        assert Seal.unseal(sealed, derived, aad) == {:ok, plaintext}
+        assert Seal.unseal(sealed, Enum.reverse(derived), aad) == {:ok, plaintext}
+        assert Seal.unseal(sealed, derived -- [key], aad) == {:error, :wrong_key}
+
+        old = format_1(plaintext, key, aad)
+        assert Seal.unseal(old, derived, aad) == {:ok, plaintext}
+        assert Seal.unseal(old, derived -- [key], aad) == {:error, :wrong_key}
+      end
+    end
+
+    @tag verifies: "recovery-key-list"
+    test "a recovery code reads under any listed key, and is written under the first (#62)" do
+      configure!(sealing_key: @a)
+      {user, _secret, [first, second | _]} = enrolled!()
+
+      configure!(sealing_key: [@b, @a])
+      assert Totp.verify(user, first) == :ok
+      assert Native.recovery_codes_left(user) == 9
+
+      configure!(sealing_key: [@b])
+      assert Totp.verify(user, second) == {:error, :invalid_code}
+      assert Native.recovery_codes_left(user) == 9
+
+      configure!(sealing_key: [@b, @a])
+      assert {:ok, [fresh | _]} = Native.regenerate_recovery_codes(user)
+      {:ok, b} = Seal.recovery_key(@b)
+      assert Enum.all?(Repo.all(RecoveryCodeRecord), &(&1.key_id == Seal.key_id(b)))
+
+      configure!(sealing_key: [@b])
+      assert Totp.verify(user, fresh) == :ok
+    end
+  end
+
   describe "recovery codes" do
     @tag verifies: "recovery-codes"
     test "ten, grouped, stored only hashed" do
@@ -870,17 +985,21 @@ defmodule Macaw.Auth.Native.TotpTest do
       assert Seal.key!(@key) == :crypto.mac(:hmac, :sha256, @key, "macaw_auth sealing v1")
       refute Seal.key!(@key) == @key
 
-      # The format: version 1, a 12-byte IV, a 16-byte tag, the ciphertext.
+      # The format: version 2, the key id, a 12-byte IV, a 16-byte tag, the ciphertext.
       key = Seal.key!(@key)
-      <<1, iv::binary-12, tag::binary-16, ciphertext::binary>> = Seal.seal("secret", key, "aad")
+      id = binary_part(:crypto.mac(:hmac, :sha256, key, "macaw_auth key id"), 0, 4)
+      assert Seal.key_id(key) == id
+
+      <<2, ^id::binary-4, iv::binary-12, tag::binary-16, ciphertext::binary>> =
+        Seal.seal("secret", key, "aad")
 
       assert :crypto.crypto_one_time_aead(:aes_256_gcm, key, iv, ciphertext, "aad", tag, false) ==
                "secret"
 
       sealed = Seal.seal("secret", key, "aad")
       <<_, rest::binary>> = sealed
-      assert Seal.unseal(<<2, rest::binary>>, key, "aad") == {:error, :wrong_key}
-      <<head::binary-29, last, tail::binary>> = sealed
+      assert Seal.unseal(<<3, rest::binary>>, key, "aad") == {:error, :wrong_key}
+      <<head::binary-33, last, tail::binary>> = sealed
       tampered = <<head::binary, Bitwise.bxor(last, 1), tail::binary>>
       assert Seal.unseal(tampered, key, "aad") == {:error, :wrong_key}
 
@@ -915,7 +1034,7 @@ defmodule Macaw.Auth.Native.TotpTest do
       assert log =~
                "macaw_auth: the second factor is unavailable: a stored TOTP secret does not " <>
                  "unseal with the configured sealing_key: the key has changed since it was " <>
-                 "sealed, or the row was altered"
+                 "sealed and isn't listed, or the row was altered"
 
       refute log =~ Base.encode64(other)
     end
