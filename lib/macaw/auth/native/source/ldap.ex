@@ -50,6 +50,8 @@ defmodule Macaw.Auth.Native.Source.Ldap do
 
   @behaviour Macaw.Auth.Native.Source
 
+  @group_limit 1000
+
   require Logger
 
   alias Macaw.Auth.Native.UserRecord
@@ -205,6 +207,11 @@ defmodule Macaw.Auth.Native.Source.Ldap do
     do:
       "the group search failed: the service bind was refused, or the directory refused the search"
 
+  def explain(:too_many_groups),
+    do:
+      "more groups than the source reads (#{@group_limit}), or the directory cut the search " <>
+        "short: a role or a required group may be among those not read"
+
   def explain(:not_in_group), do: "the user is not in the required group"
 
   def explain(:no_role),
@@ -215,13 +222,28 @@ defmodule Macaw.Auth.Native.Source.Ldap do
 
   # ── Connecting ─────────────────────────────────────────────────────────
 
+  @truncated_line ~c"[TRUNCATED] search reply = searchResDone ~n"
+
+  # eldap answers a search the server cut short (`sizeLimitExceeded`) as a success with the
+  # entries so far, and says so only here (#84). It calls this in its own process before it
+  # replies, so the message arrives first; every other line, bind requests and their
+  # passwords among them, is dropped unread. The line is OTP's, not an API: a test against
+  # FakeLdap fails if it changes, and the client's own limit still holds.
+  @doc false
+  def truncation_reporter(owner) do
+    fn
+      _level, @truncated_line, _args -> send(owner, {__MODULE__, :truncated})
+      _level, _format, _args -> :ok
+    end
+  end
+
   @doc false
   def connect(%__MODULE__{ssl: false, starttls: false, allow_plaintext: false}),
     do: {:error, :plaintext_refused}
 
   def connect(source) do
     host = String.to_charlist(source.host)
-    base = [port: source.port, timeout: source.timeout_ms]
+    base = [port: source.port, timeout: source.timeout_ms, log: truncation_reporter(self())]
 
     if source.ssl do
       case :eldap.open([host], base ++ [ssl: true, sslopts: tls_options(source)]) do
@@ -300,7 +322,7 @@ defmodule Macaw.Auth.Native.Source.Ldap do
     {:ok, filter} = Filter.build(search.filter, username)
 
     with :ok <- service_bind(conn, search.bind_dn, source, :search_failed),
-         {:ok, entries} <- search(conn, source, search.base_dn, filter, ["dn"], :search_failed) do
+         {:ok, entries} <- user_search(conn, source, search.base_dn, filter) do
       case entries do
         [] -> {:error, :user_not_found}
         [{dn, _attrs}] -> {:ok, dn}
@@ -352,9 +374,10 @@ defmodule Macaw.Auth.Native.Source.Ldap do
   defp base_read(conn, source, dn, attrs) do
     present = :eldap.present(~c"objectClass")
 
-    case search(conn, source, dn, present, attrs, :search_failed, :eldap.baseObject()) do
+    case search(conn, source, dn, present, attrs, :search_failed, :eldap.baseObject(), :empty, 1) do
       {:ok, [{_dn, entry}]} -> {:ok, entry}
       {:ok, _} -> {:error, :user_not_found}
+      {:truncated, _entries} -> {:error, warn(source, :search_failed)}
       error -> error
     end
   end
@@ -442,21 +465,32 @@ defmodule Macaw.Auth.Native.Source.Ldap do
     value = if attr == "memberUid", do: spelled(source, entry, name), else: dn
     filter = :eldap.equalityMatch(String.to_charlist(attr), bytes(value))
 
-    with {:ok, entries} <-
-           search(
-             conn,
-             source,
-             base,
-             filter,
-             ["cn"],
-             :group_search_failed,
-             :eldap.wholeSubtree(),
-             :refuse
-           ) do
-      {:ok,
-       for {gdn, attrs} <- entries do
-         %{dn: gdn, cn: List.first(Map.get(attrs, "cn", [])) || cn(gdn)}
-       end}
+    conn
+    |> search(
+      source,
+      base,
+      filter,
+      ["cn"],
+      :group_search_failed,
+      :eldap.wholeSubtree(),
+      :refuse,
+      @group_limit
+    )
+    |> case do
+      {:ok, entries} when length(entries) < @group_limit ->
+        {:ok,
+         for {gdn, attrs} <- entries do
+           %{dn: gdn, cn: List.first(Map.get(attrs, "cn", [])) || cn(gdn)}
+         end}
+
+      {:error, _reason} = refused ->
+        refused
+
+      # Cut short by the server, or reaching what this source reads, which can't be told
+      # from it: a role or a required group may be past the end, so nothing is read as all.
+      _cut_short ->
+        warn(source, :too_many_groups)
+        {:error, :group_search_failed}
     end
   end
 
@@ -681,7 +715,27 @@ defmodule Macaw.Auth.Native.Source.Ldap do
 
   # ── eldap ──────────────────────────────────────────────────────────────
 
-  # Entries as {dn, %{lower-case attribute => [binary values]}}. A base that doesn't
+  # The user search needs two entries at most: one, or ambiguous. Whatever was cut short may
+  # have had a second, so it is ambiguous too, not the one that came back.
+  defp user_search(conn, source, base, filter) do
+    case search(
+           conn,
+           source,
+           base,
+           filter,
+           ["dn"],
+           :search_failed,
+           :eldap.wholeSubtree(),
+           :empty,
+           2
+         ) do
+      {:truncated, _entries} -> {:error, :ambiguous_user}
+      answer -> answer
+    end
+  end
+
+  # Entries as {dn, %{lower-case attribute => [binary values]}}, or `{:truncated, entries}`
+  # for what the server cut short (#84). A base that doesn't
   # exist (`noSuchObject`) finds nothing, but for the groups' base, `missing` `:refuse`:
   # there it is a misconfiguration that would silently strip every user's roles (#35).
   defp search(
@@ -691,23 +745,27 @@ defmodule Macaw.Auth.Native.Source.Ldap do
          filter,
          attrs,
          reason,
-         scope \\ :eldap.wholeSubtree(),
-         missing \\ :empty
+         scope,
+         missing,
+         limit
        ) do
+    forget_truncation()
+
     opts = [
       base: bytes(base),
       filter: filter,
       scope: scope,
       attributes: Enum.map(attrs, &String.to_charlist/1),
-      timeout: source.timeout_ms
+      timeout: source.timeout_ms,
+      size_limit: limit
     ]
 
     case :eldap.search(conn, opts) do
       {:ok, {:eldap_search_result, entries, _referrals, _controls}} ->
-        {:ok, Enum.map(entries, &entry/1)}
+        whole_or_truncated(Enum.map(entries, &entry/1))
 
       {:ok, {:eldap_search_result, entries, _referrals}} ->
-        {:ok, Enum.map(entries, &entry/1)}
+        whole_or_truncated(Enum.map(entries, &entry/1))
 
       {:ok, {:referral, _urls}} ->
         {:error, warn(source, :referral)}
@@ -719,6 +777,22 @@ defmodule Macaw.Auth.Native.Source.Ldap do
 
       {:error, _} ->
         {:error, warn(source, reason)}
+    end
+  end
+
+  defp whole_or_truncated(entries) do
+    receive do
+      {__MODULE__, :truncated} -> {:truncated, entries}
+    after
+      0 -> {:ok, entries}
+    end
+  end
+
+  defp forget_truncation do
+    receive do
+      {__MODULE__, :truncated} -> forget_truncation()
+    after
+      0 -> :ok
     end
   end
 

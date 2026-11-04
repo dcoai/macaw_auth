@@ -17,6 +17,8 @@ defmodule Macaw.Auth.Test.FakeLdap do
     a directory restricting reads does;
   - `bases`: the DNs a subtree search may start from (`:any`, the default);
     one from any other answers `noSuchObject`, as a base that doesn't exist;
+  - `server_size_limit`: the most entries a search answers before `sizeLimitExceeded`
+    (0, none), as a server's configured limit does;
   - `fail`: result codes to answer instead (`%{bind: %{dn => code}, search:
     %{base => code}, start_tls: code}`): a bind of that DN, a search from that
     base, a StartTLS request. `:referral` carries a referral URL, as a directory
@@ -47,6 +49,7 @@ defmodule Macaw.Auth.Test.FakeLdap do
           group_readers: :anyone,
           bases: :any,
           fail: %{},
+          server_size_limit: 0,
           readers: %{}
         },
         directory
@@ -134,8 +137,9 @@ defmodule Macaw.Auth.Test.FakeLdap do
   end
 
   defp handle({:searchRequest, request}, dir, owner, bound) do
-    {:SearchRequest, base, scope, _deref, _size, _time, _types, filter, _attrs} = request
+    {:SearchRequest, base, scope, _deref, size, _time, _types, filter, _attrs} = request
     base = to_string(base)
+    send(owner, {:fake_ldap, :size_limit, size})
 
     cond do
       code = get_in(dir.fail, [:search, base]) ->
@@ -145,7 +149,7 @@ defmodule Macaw.Auth.Test.FakeLdap do
         {:reply, [{:searchResDone, result(:noSuchObject)}], bound}
 
       true ->
-        {:reply, found(dir, owner, bound, base, scope, filter), bound}
+        {:reply, found(dir, owner, bound, base, scope, filter) |> within(size, dir), bound}
     end
   end
 
@@ -177,6 +181,22 @@ defmodule Macaw.Auth.Test.FakeLdap do
       end
 
     entries ++ [{:searchResDone, result(:success)}]
+  end
+
+  # As a server does: a client's size limit, and its own (`server_size_limit`), cut the
+  # answer short with `sizeLimitExceeded` and the entries so far.
+  defp within(answer, size, dir) do
+    {entries, done} = Enum.split(answer, -1)
+
+    case [size, Map.get(dir, :server_size_limit, 0)]
+         |> Enum.filter(&(&1 > 0))
+         |> Enum.min(fn -> nil end) do
+      limit when is_integer(limit) and length(entries) > limit ->
+        Enum.take(entries, limit) ++ [{:searchResDone, result(:sizeLimitExceeded)}]
+
+      _within ->
+        entries ++ done
+    end
   end
 
   defp readable(dir, bound, attrs) do

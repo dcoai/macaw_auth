@@ -138,7 +138,7 @@ LDAPS with the test CA signs bob in; LDAPS by IP address (the certificate names 
 `Macaw.Auth.Native.Source.Ldap.authenticate/4` (`source`, `username`, `password`, `opts`), each failure its own reason (§6), for the log and the check task, never for the visitor:
 1. **An empty password (or nil) is refused before connecting,** `:empty_password`: LDAP treats it as an anonymous bind, which "succeeds".
 2. **Connect** (§2). The username is trimmed.
-3. **Find the user's DN.** An empty username is `:user_not_found`. With a template, the username **RFC 4514-escaped** (§5.1) in place of `{username}`. With a search: the service bind (when `bind_dn` is set; refused, `:search_failed`), then a subtree search under `base_dn` with the filter built with the username as data (§5.3): no entry is `:user_not_found`, two or more `:ambiguous_user`, a refused search `:search_failed` (a base that doesn't exist is no entry).
+3. **Find the user's DN.** An empty username is `:user_not_found`. With a template, the username **RFC 4514-escaped** (§5.1) in place of `{username}`. With a search: the service bind (when `bind_dn` is set; refused, `:search_failed`), then a subtree search under `base_dn` with the filter built with the username as data (§5.3): no entry is `:user_not_found`, two or more `:ambiguous_user`, a refused search `:search_failed` (a base that doesn't exist is no entry). **A search the directory cut short is never read as complete** (#84; OTP's eldap answers `sizeLimitExceeded` as a success, with the entries so far): this one asks for **2 entries at most,** which is all it needs, and one cut short is `:ambiguous_user`, whatever came back, since a second entry may be past the end. A base-object read asks for 1, and one cut short is `:search_failed`. The groups' is §4.
 4. **Bind as that DN with the password;** refused, `:invalid_credentials`.
 5. **Read the entry:** a base-object search of the DN for the id, username, email and display-name attributes and `memberOf`. Not exactly one entry is `:user_not_found`; a refused search `:search_failed`.
 6. **The username** is the `username_attr` value **equal to the name typed** (both normalized as the users table requires, [06 §5](06-native-sources.md#auth-user-record)) when one is; else the attribute's **only** value; several values none of which is the name typed is ambiguous, `:invalid_username`, as is no valid value (#25). So a user who adds another user's name as a second value of a self-writable `uid` signs in as themself, never as the other, and a directory found by another attribute (a `mail` filter) still names its users by `username_attr`. A `username_attr` a user can rewrite alone, single-valued, is trust the directory extends; give `username_attr` an attribute users can't write.
@@ -228,6 +228,12 @@ with groups from: :member_of, required_group "staff" and mapping %{"staff" => "a
 
 ```test:ldap-member-match
 member?([%{dn: "cn=Admins,dc=x", cn: "Admins"}], "admins") and member?(…, "CN=ADMINS,DC=X") are true; member?(…, "staff") is false
+```
+
+**A group search reads at most 1000 groups** (#84), a constant, and **one the directory cut short, or reaching that, is refused,** `:group_search_failed`, logged naming the source (`"more groups than the source reads (1000), or the directory cut the search short…"`), since the two can't be told apart: a `required_group` past the end would refuse the user and a mapped role past it would be dropped, in silence. `memberOf` reads the entry, so it is no search and isn't limited.
+
+```test:ldap-search-truncated
+a search the server cuts short after one entry: at the user search :ambiguous_user, though one entry came back; at the group search :group_search_failed, logged "more groups than the source reads"; reaching 1000 groups is :group_search_failed, 999 sign in; the source asks for size limits 2, 1 and 1000; the report's function drops every line but that one, so a bind's password reaches nothing
 ```
 
 ## 5. Escaping {#auth-ldap-escape}
@@ -333,7 +339,7 @@ valid_template? is true for (uid={username}) and an and/or over uid and mail; fa
 | `:search_failed` | the search failed: the service bind was refused, or the directory refused the search |
 | `:user_not_found` | no entry matched the username |
 | `:ambiguous_user` | more than one entry matched the username |
-| `:group_search_failed` | the group search failed: the service bind was refused, or the directory refused the search |
+| `:group_search_failed` | the group search failed: the service bind was refused, the directory refused the search, or it was cut short (logged: "more groups than the source reads…") |
 | `:group_base_missing` | the groups' base_dn does not exist in the directory: no group can be read, so no role either; check groups.base_dn |
 | `:not_in_group` | the user is not in the required group |
 | `:no_role` | no role_mapping matched the user's groups and there is no default_role |
