@@ -201,12 +201,13 @@ defmodule Macaw.Auth.Native.Totp do
     config = Config.get()
 
     with {:ok, secret} <- unseal(config, record.id, sealed),
-         {:ok, step} <- matching_step(secret, totp(code), now(opts), nil) do
-      confirm(config.repo, record, sealed, step, opts)
+         {:ok, step} <- matching_step(secret, totp(code), now(opts), nil),
+         {:ok, key} <- recovery_key(config) do
+      confirm(config.repo, record, sealed, step, key, opts)
     end
   end
 
-  defp confirm(repo, record, sealed, step, opts) do
+  defp confirm(repo, record, sealed, step, key, opts) do
     query =
       where(
         UserRecord,
@@ -222,7 +223,7 @@ defmodule Macaw.Auth.Native.Totp do
                totp_last_step: step
              ]
            ) do
-        {1, _} -> replace_recovery_codes(repo, record.id, opts)
+        {1, _} -> replace_recovery_codes(repo, record.id, key, opts)
         {0, _} -> repo.rollback(:invalid_ticket)
       end
     end)
@@ -247,14 +248,14 @@ defmodule Macaw.Auth.Native.Totp do
   @spec verify(user(), term(), keyword()) ::
           :ok | {:error, :invalid_code | :second_factor_unavailable}
   def verify(user, code, opts \\ []) do
-    %Config{repo: repo} = config = Config.get()
+    config = Config.get()
 
     case load(config, user) do
       %UserRecord{totp_enabled_at: %DateTime{}} = record ->
         result =
           case kind(code) do
             {:totp, code} -> verify_totp(config, record, code, now(opts))
-            {:recovery, code} -> spend_recovery_code(repo, record.id, code)
+            {:recovery, code} -> spend_recovery_code(config, record.id, code)
             :invalid -> {:error, :invalid_code}
           end
 
@@ -319,17 +320,31 @@ defmodule Macaw.Auth.Native.Totp do
   defp later?(_step, nil), do: true
   defp later?(step, last), do: step > last
 
-  defp spend_recovery_code(repo, user_id, code) do
-    query =
-      where(RecoveryCodeRecord, [c], c.user_id == ^user_id and c.code_hash == ^hash(code))
+  # One conditional delete, matching a row by its own scheme (#61): a row made before the
+  # keyed hash stays good until it is spent, since no migration can rehash a code it
+  # never had.
+  defp spend_recovery_code(%Config{repo: repo} = config, user_id, code) do
+    with {:ok, key} <- recovery_key(config) do
+      keyed = Seal.recovery_hash(code, key)
+      plain = :crypto.hash(:sha256, code)
 
-    case repo.delete_all(query) do
-      {1, _} ->
-        event(:recovery_code_used, user_id)
-        :ok
+      query =
+        where(
+          RecoveryCodeRecord,
+          [c],
+          c.user_id == ^user_id and
+            ((c.scheme == 2 and c.code_hash == ^keyed) or
+               (c.scheme == 1 and c.code_hash == ^plain))
+        )
 
-      {0, _} ->
-        {:error, :invalid_code}
+      case repo.delete_all(query) do
+        {1, _} ->
+          event(:recovery_code_used, user_id)
+          :ok
+
+        {0, _} ->
+          {:error, :invalid_code}
+      end
     end
   end
 
@@ -375,27 +390,32 @@ defmodule Macaw.Auth.Native.Totp do
   end
 
   @doc """
-  Replaces an enrolled user's recovery codes: `{:ok, codes}` (the new
+  Replaces an enrolled user's recovery codes, every one then under the
+  keyed hash: `{:ok, codes}` (the new
   ones, shown once; the old ones no longer work), or
   `{:error, :not_enrolled}`.
   """
   @spec regenerate_recovery_codes(user(), keyword()) ::
-          {:ok, [String.t()]} | {:error, :not_enrolled}
+          {:ok, [String.t()]} | {:error, :not_enrolled | :second_factor_unavailable}
   def regenerate_recovery_codes(user, opts \\ []) do
     %Config{repo: repo} = config = Config.get()
 
     case load(config, user) do
       %UserRecord{totp_enabled_at: %DateTime{}} = record ->
-        {:ok, codes} = repo.transaction(fn -> replace_recovery_codes(repo, record.id, opts) end)
-        event(:recovery_codes_regenerated, record.id)
-        {:ok, codes}
+        with {:ok, key} <- recovery_key(config) do
+          {:ok, codes} =
+            repo.transaction(fn -> replace_recovery_codes(repo, record.id, key, opts) end)
+
+          event(:recovery_codes_regenerated, record.id)
+          {:ok, codes}
+        end
 
       _ ->
         {:error, :not_enrolled}
     end
   end
 
-  defp replace_recovery_codes(repo, user_id, opts) do
+  defp replace_recovery_codes(repo, user_id, key, opts) do
     repo.delete_all(where(RecoveryCodeRecord, user_id: ^user_id))
     at = timestamp(opts)
     codes = for _ <- 1..@recovery_count, do: recovery_code()
@@ -408,7 +428,8 @@ defmodule Macaw.Auth.Native.Totp do
           do: %{
             id: Ecto.UUID.generate(),
             user_id: user_id,
-            code_hash: hash(code),
+            code_hash: Seal.recovery_hash(code, key),
+            scheme: 2,
             inserted_at: at
           }
         )
@@ -518,6 +539,13 @@ defmodule Macaw.Auth.Native.Totp do
     end
   end
 
+  defp recovery_key(config) do
+    case Seal.recovery_key(config.sealing_key) do
+      {:ok, key} -> {:ok, key}
+      {:error, message} -> unavailable("config :macaw_auth, Macaw.Auth.Native: " <> message)
+    end
+  end
+
   defp unseal(config, user_id, sealed) do
     with {:ok, key} <- key(config) do
       case Seal.unseal(sealed, key, aad(user_id)) do
@@ -537,8 +565,6 @@ defmodule Macaw.Auth.Native.Totp do
     Logger.error("macaw_auth: the second factor is unavailable: " <> message)
     {:error, :second_factor_unavailable}
   end
-
-  defp hash(code), do: :crypto.hash(:sha256, code)
 
   defp now(opts) do
     case Keyword.get(opts, :now) do

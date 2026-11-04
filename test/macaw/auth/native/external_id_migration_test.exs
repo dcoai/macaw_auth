@@ -58,6 +58,34 @@ defmodule Macaw.Auth.Native.ExternalIdMigrationTest do
     String.to_integer(v)
   end
 
+  @tag verifies: "migrations-recovery-scheme"
+  test "a recovery code already stored is marked as the plain hash, and stays (#61)", %{
+    migrations: migrations
+  } do
+    external_id = version(migrations, "add_macaw_auth_external_id")
+    Ecto.Migrator.run(MigrationRepo, migrations, :up, to: external_id, log: false)
+
+    user = Ecto.UUID.generate()
+    code = :crypto.hash(:sha256, "ABCDEFGHJK")
+
+    MigrationRepo.query!(
+      "INSERT INTO macaw_auth_users (id, username, source, roles, must_change_password, " <>
+        "extra, inserted_at, updated_at) VALUES (?, 'old', 'local', '[]', 0, '{}', ?, ?)",
+      [user, now(), now()]
+    )
+
+    MigrationRepo.query!(
+      "INSERT INTO macaw_auth_recovery_codes (id, user_id, code_hash, inserted_at) " <>
+        "VALUES (?, ?, ?, ?)",
+      [Ecto.UUID.generate(), user, code, now()]
+    )
+
+    Ecto.Migrator.run(MigrationRepo, migrations, :up, all: true, log: false)
+
+    assert %{rows: [[1, ^code]]} =
+             MigrationRepo.query!("SELECT scheme, code_hash FROM macaw_auth_recovery_codes")
+  end
+
   defp insert_old_rows do
     for {username, {source, extra}} <- @rows do
       MigrationRepo.query!(
@@ -166,7 +194,8 @@ defmodule Macaw.Auth.Native.ExternalIdMigrationTest do
     # The migrator compiles the file again to run it down: the same module, on purpose.
     conflict = Code.get_compiler_option(:ignore_module_conflict)
     Code.put_compiler_option(:ignore_module_conflict, true)
-    Ecto.Migrator.run(MigrationRepo, migrations, :down, step: 1, log: false)
+    # Down past the recovery-code scheme's, which came after, to the external id's.
+    Ecto.Migrator.run(MigrationRepo, migrations, :down, step: 2, log: false)
     Code.put_compiler_option(:ignore_module_conflict, conflict)
     assert extra("uma")["external_id"] == @uuid
     assert extra("gus")["external_id"] == Base.encode16(@guid, case: :lower)

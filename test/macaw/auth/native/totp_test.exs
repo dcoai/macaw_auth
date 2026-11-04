@@ -391,10 +391,74 @@ defmodule Macaw.Auth.Native.TotpTest do
 
       hashes = Repo.all(RecoveryCodeRecord) |> Enum.map(& &1.code_hash) |> Enum.sort()
 
-      assert hashes ==
-               codes
-               |> Enum.map(&:crypto.hash(:sha256, String.replace(&1, "-", "")))
-               |> Enum.sort()
+      plain = Enum.map(codes, &String.replace(&1, "-", ""))
+      {:ok, key} = Seal.recovery_key(@key)
+
+      assert hashes == plain |> Enum.map(&Seal.recovery_hash(&1, key)) |> Enum.sort()
+      assert Enum.all?(Repo.all(RecoveryCodeRecord), &(&1.scheme == 2))
+
+      # The derivation: its own label under the configured key, not the sealing key's.
+      assert key == :crypto.mac(:hmac, :sha256, @key, "macaw_auth recovery_code")
+      refute key == Seal.key!(@key)
+      for code <- plain, do: refute(:crypto.hash(:sha256, code) in hashes)
+    end
+
+    @tag verifies: "recovery-bound-to-key"
+    test "the codes are bound to the sealing key, and a refusal is a value (#61)" do
+      {user, _secret, [code | _]} = enrolled!()
+
+      configure!(sealing_key: :crypto.strong_rand_bytes(32))
+      assert Totp.verify(user, code) == {:error, :invalid_code}
+      assert Native.recovery_codes_left(user) == 10
+
+      configure!(sealing_key: nil)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Totp.verify(user, code) ==
+                   {:error, :second_factor_unavailable}
+
+          assert Native.regenerate_recovery_codes(user) == {:error, :second_factor_unavailable}
+        end)
+
+      assert log =~ "sealing_key is not set"
+      assert Native.recovery_codes_left(user) == 10
+
+      configure!(sealing_key: @key)
+      assert Totp.verify(user, code) == :ok
+      assert Native.recovery_codes_left(user) == 9
+    end
+
+    @tag verifies: "recovery-scheme-1"
+    test "a row of the plain hash is good until spent; regenerating retires it (#61)" do
+      {user, _secret, _codes} = enrolled!()
+      Repo.delete_all(RecoveryCodeRecord)
+
+      row = fn code, scheme, hash ->
+        Repo.insert!(
+          struct(RecoveryCodeRecord, user_id: user.id, code_hash: hash, scheme: scheme)
+        )
+
+        code
+      end
+
+      {:ok, key} = Seal.recovery_key(@key)
+      plain = &:crypto.hash(:sha256, &1)
+
+      old = row.("ABCDEFGHJK", 1, plain.("ABCDEFGHJK"))
+      assert Totp.verify(user, old) == :ok
+      assert Totp.verify(user, old) == {:error, :invalid_code}
+      assert Native.recovery_codes_left(user) == 0
+
+      # A hash is read under its own row's scheme only.
+      crossed = row.("BCDEFGHJKL", 2, plain.("BCDEFGHJKL"))
+      assert Totp.verify(user, crossed) == {:error, :invalid_code}
+      crossed = row.("CDEFGHJKLM", 1, Seal.recovery_hash("CDEFGHJKLM", key))
+      assert Totp.verify(user, crossed) == {:error, :invalid_code}
+
+      assert {:ok, codes} = Native.regenerate_recovery_codes(user)
+      assert length(codes) == 10
+      assert Enum.all?(Repo.all(RecoveryCodeRecord), &(&1.scheme == 2))
     end
 
     @tag verifies: "recovery-once"

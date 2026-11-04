@@ -191,13 +191,22 @@ a recovery code passes an enrolled user's session's second factor through verify
 ## 6. Recovery codes {#auth-totp-recovery}
 
 - **Ten codes,** each **ten characters of an alphabet without look-alikes** (`23456789ABCDEFGHJKLMNPQRSTUVWXYZ`: no 0, O, 1 or I), 32 symbols so a random byte's low five bits pick one without bias (50 bits a code). They are shown in two groups of five, `ABCDE-FGHJK`, and accepted in any case and spacing (§1).
-- **Stored only as SHA-256** of the normalized code, one row each in `macaw_auth_recovery_codes` (`Macaw.Auth.Native.RecoveryCodeRecord`), `(user_id, code_hash)` unique. The codes are random, so an unsalted hash is as strong as the code; a copy of the table spends nothing.
-- **A code is spent by deleting its row, conditionally** (`DELETE … WHERE user_id = ? AND code_hash = ?`): it either happens or doesn't, so two submissions of one code can't both find it. A table rather than a list in a column, which would need a read, a change and a compare-and-set write of the whole list.
+- **Stored only as a hash keyed under the sealing key** (#61): HMAC-SHA256 of the normalized code under a key derived from `sealing_key` as the sealing key is (§4), under its own label, `"macaw_auth recovery_code"` (`Macaw.Auth.Native.Seal.recovery_key/1`, `recovery_hash/2`), one row each in `macaw_auth_recovery_codes` (`Macaw.Auth.Native.RecoveryCodeRecord`), `(user_id, code_hash)` unique. **Keyed, because a code is only 50 bits:** a user has ten and any one wins, so a plain hash in a copied table is an offline search of about 2^46 hashes, and a thief holding a password then passes the second factor, the attack it exists for. Without the key, a copy offers nothing to search. **The codes are bound to the key:** under another one, none verifies, each refused `:invalid_code`.
+- **Rows made before this** hold a plain SHA-256, and no migration can rehash them, having no code to hash, and replacing them at a sign-in would void what users wrote down. **A row's `scheme` says which it holds,** 1 (SHA-256, every row there at the migration, [12 §2](12-native-migrations.md#auth-migrations-files)) or 2 (the keyed hash, every new code); **a scheme-1 row is accepted until it is spent.** Users should regenerate their codes, which retires scheme 1: a copy of the table made while they stand can still be searched.
+- **A code is spent by deleting its row, conditionally** (one `DELETE … WHERE user_id = ? AND …`, matching the code's hash under the row's own scheme): it either happens or doesn't, so two submissions of one code can't both find it. A table rather than a list in a column, which would need a read, a change and a compare-and-set write of the whole list.
 - `Macaw.Auth.Native.recovery_codes_left/1` (`Macaw.Auth.Native.Totp.recovery_codes_left/1`) counts the unspent ones (0 for an id that isn't a UUID).
-- `Macaw.Auth.Native.regenerate_recovery_codes/2` (`Macaw.Auth.Native.Totp.regenerate_recovery_codes/2`) replaces an enrolled user's codes, in one transaction: `{:ok, codes}` (shown once; the old ones no longer work), or `{:error, :not_enrolled}`.
+- `Macaw.Auth.Native.regenerate_recovery_codes/2` (`Macaw.Auth.Native.Totp.regenerate_recovery_codes/2`) replaces an enrolled user's codes, in one transaction: `{:ok, codes}` (shown once; the old ones no longer work), or `{:error, :not_enrolled}`, or `{:error, :second_factor_unavailable}` on a key fault (§4).
 
 ```test:recovery-codes
-enrollment gives ten distinct codes matching [2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{5}, ten left; no stored value contains a code with or without its dash; the stored hashes are the SHA-256 of the codes without dashes
+enrollment gives ten distinct codes matching [2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{5}, ten left; no stored value contains a code with or without its dash; the stored hashes are the HMAC-SHA256 of the codes without dashes under recovery_key, each scheme 2, and none is a code's SHA-256
+```
+
+```test:recovery-bound-to-key
+after the sealing key changes, an enrolled user's recovery code is {:error, :invalid_code}, not a raise, and stays unspent; under the first key again it verifies; with no key it is {:error, :second_factor_unavailable}, logged, and regenerate_recovery_codes the same
+```
+
+```test:recovery-scheme-1
+a row of scheme 1 holding a code's SHA-256 verifies once and is then spent, and a scheme-2 row holding a SHA-256, or a scheme-1 row holding the keyed hash, doesn't verify; regenerating leaves only scheme 2
 ```
 
 ```test:recovery-once

@@ -20,6 +20,10 @@ defmodule Macaw.Auth.Native.Seal do
     label under the configured key, so a host may pass a longer secret it
     also uses elsewhere (its `secret_key_base`) and the two uses never
     share a key.
+  - **A key of its own for recovery codes.** `recovery_key/1` is HMAC-SHA256
+    of another label under the same configured key, and `recovery_hash/2`
+    keys a code's hash with it (#61): a recovery code is 50 bits, too few
+    to survive an offline search of a copied table unkeyed.
   - **Bound to its row.** Each sealed value carries associated data (the
     purpose and the user's id), so a sealed secret copied onto another
     user's row does not unseal there.
@@ -33,6 +37,7 @@ defmodule Macaw.Auth.Native.Seal do
 
   @version 1
   @label "macaw_auth sealing v1"
+  @recovery_label "macaw_auth recovery_code"
   @min_bytes 32
 
   @type key_source :: binary() | {module(), atom(), list()} | nil
@@ -48,18 +53,34 @@ defmodule Macaw.Auth.Native.Seal do
   function's key (#27), so a key that can't be had refuses boot.
   """
   @spec key(key_source()) :: {:ok, binary()} | {:error, String.t()}
-  def key(nil) do
+  def key(source), do: with({:ok, secret} <- secret(source), do: {:ok, derive(secret, @label)})
+
+  @doc """
+  The key recovery codes are hashed under, from the configured
+  `sealing_key`: `{:ok, key}`, or `{:error, message}` as `key/1` errs.
+  """
+  @spec recovery_key(key_source()) :: {:ok, binary()} | {:error, String.t()}
+  def recovery_key(source),
+    do: with({:ok, secret} <- secret(source), do: {:ok, derive(secret, @recovery_label)})
+
+  @doc "A normalized recovery code's stored hash, under `recovery_key/1`'s key."
+  @spec recovery_hash(binary(), binary()) :: binary()
+  def recovery_hash(code, key) when byte_size(key) == 32,
+    do: :crypto.mac(:hmac, :sha256, key, code)
+
+  # The configured secret, whichever form it takes, judged.
+  defp secret(nil) do
     {:error,
      "sealing_key is not set; the second factor's secrets are sealed with it (a binary " <>
        "of at least #{@min_bytes} bytes, or {module, function, args} returning one)"}
   end
 
-  def key({module, function, args} = source)
-      when is_atom(module) and is_atom(function) and is_list(args) do
+  defp secret({module, function, args} = source)
+       when is_atom(module) and is_atom(function) and is_list(args) do
     if defined?(source) do
       case apply(module, function, args) do
         key when is_binary(key) and byte_size(key) >= @min_bytes ->
-          {:ok, derive(key)}
+          {:ok, key}
 
         _ ->
           {:error,
@@ -70,9 +91,9 @@ defmodule Macaw.Auth.Native.Seal do
     end
   end
 
-  def key(key) when is_binary(key) and byte_size(key) >= @min_bytes, do: {:ok, derive(key)}
+  defp secret(key) when is_binary(key) and byte_size(key) >= @min_bytes, do: {:ok, key}
 
-  def key(_short), do: {:error, "sealing_key must be at least #{@min_bytes} bytes"}
+  defp secret(_short), do: {:error, "sealing_key must be at least #{@min_bytes} bytes"}
 
   @doc """
   `key/1`'s key, raising `Macaw.Auth.Native.SealingKeyError` with its
@@ -99,7 +120,7 @@ defmodule Macaw.Auth.Native.Seal do
   defp describe({module, function, args}),
     do: "#{inspect(module)}.#{function}/#{length(args)}"
 
-  defp derive(key), do: :crypto.mac(:hmac, :sha256, key, @label)
+  defp derive(secret, label), do: :crypto.mac(:hmac, :sha256, secret, label)
 
   @doc "Seals `plaintext` under `key` (from `key!/1`), bound to `aad`."
   @spec seal(binary(), binary(), binary()) :: binary()

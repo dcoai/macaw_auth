@@ -16,7 +16,10 @@ defmodule Mix.Tasks.MacawAuth.Gen.Migration do
     (`Macaw.Auth.Native.ThrottleRecord`), the sign-in throttle's counts;
   - `add_macaw_auth_external_id`: the `external_id` column on
     `macaw_auth_users` (`Macaw.Auth.Native.ExternalId`), each id an
-    earlier release kept in `extra` moved into it in the one spelling.
+    earlier release kept in `extra` moved into it in the one spelling;
+  - `add_macaw_auth_recovery_code_scheme`: the `scheme` column on
+    `macaw_auth_recovery_codes`, marking the rows already there as made
+    under the plain hash (`Macaw.Auth.Native.RecoveryCodeRecord`).
 
       mix macaw_auth.gen.migration
       mix macaw_auth.gen.migration --repo MyApp.Repo --migrations-path priv/repo/migrations
@@ -27,9 +30,8 @@ defmodule Mix.Tasks.MacawAuth.Gen.Migration do
 
   Each has its own file, and the task writes only those not yet there: a
   host that has the users and sessions migrations gets the second
-  factor's, the throttle's and the external id's added after them, and a
-  host that has all five is refused, so no table or column is ever
-  created twice. Files are timestamped like `mix ecto.gen.migration`'s,
+  factor's and the later ones added after them, and a host that has all
+  six is refused, so no table or column is ever created twice. Files are timestamped like `mix ecto.gen.migration`'s,
   one second apart, so they run in order.
 
   The migrations are plain DDL the host owns and can read (the external
@@ -49,7 +51,8 @@ defmodule Mix.Tasks.MacawAuth.Gen.Migration do
     {"create_macaw_auth_sessions", :sessions},
     {"add_macaw_auth_second_factor", :second_factor},
     {"create_macaw_auth_throttle", :throttle},
-    {"add_macaw_auth_external_id", :external_id}
+    {"add_macaw_auth_external_id", :external_id},
+    {"add_macaw_auth_recovery_code_scheme", :recovery_code_scheme}
   ]
 
   @impl true
@@ -266,6 +269,25 @@ defmodule Mix.Tasks.MacawAuth.Gen.Migration do
         create unique_index(:macaw_auth_throttle, [:kind, :subject])
         # The sweep deletes by age.
         create index(:macaw_auth_throttle, [:last_failure_ms])
+      end
+    end
+    """
+  end
+
+  def migration(:recovery_code_scheme, repo) do
+    """
+    defmodule #{repo}.Migrations.AddMacawAuthRecoveryCodeScheme do
+      # Written by `mix macaw_auth.gen.migration`: which hash a recovery code's
+      # row holds. 1 is the plain SHA-256 of the code, which every row already
+      # here holds: no migration can rehash a code it never had, so each stays
+      # good until it is spent. 2 is the HMAC-SHA256 under a key derived from
+      # the sealing key, which every new code is written with.
+      use Ecto.Migration
+
+      def change do
+        alter table(:macaw_auth_recovery_codes) do
+          add :scheme, :integer, null: false, default: 1
+        end
       end
     end
     """

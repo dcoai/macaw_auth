@@ -336,9 +336,12 @@ defmodule Macaw.Auth.Native do
   @spec admin_reset(User.t() | term(), keyword()) :: :ok
   defdelegate admin_reset(user, opts \\ []), to: Totp
 
-  @doc "Replaces an enrolled user's recovery codes: `{:ok, codes}` or `{:error, :not_enrolled}`."
+  @doc """
+  Replaces an enrolled user's recovery codes: `{:ok, codes}`, or
+  `{:error, :not_enrolled | :second_factor_unavailable}`.
+  """
   @spec regenerate_recovery_codes(User.t(), keyword()) ::
-          {:ok, [String.t()]} | {:error, :not_enrolled}
+          {:ok, [String.t()]} | {:error, :not_enrolled | :second_factor_unavailable}
   defdelegate regenerate_recovery_codes(user, opts \\ []), to: Totp
 
   @doc "How many unspent recovery codes the user has."

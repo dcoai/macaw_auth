@@ -17,7 +17,7 @@ mix macaw_auth.gen.migration --repo MyApp.Repo --migrations-path priv/repo/migra
 without --repo, the files are named for the configured repo: "defmodule Macaw.Auth.Test.Repo.Migrations.CreateMacawAuthUsers do"
 ```
 
-## 2. The five files {#auth-migrations-files}
+## 2. The six files {#auth-migrations-files}
 
 One file each, in this order:
 1. **`create_macaw_auth_users`:** `macaw_auth_users` (`Macaw.Auth.Native.UserRecord`, [06 §5](06-native-sources.md#auth-user-record)): `id` binary id primary key; `username` (not null) under a **unique index**; `display_name`; `hashed_password` (nil for a directory user); `source` (not null); `roles` `{:array, :string}` (not null); `disabled_at`; `must_change_password` (not null, default false); `extra` a map (not null); `inserted_at` and `updated_at` in microseconds;
@@ -25,25 +25,31 @@ One file each, in this order:
 3. **`add_macaw_auth_second_factor`:** on `macaw_auth_users`, `totp_secret_sealed` (binary), `totp_enabled_at` and `totp_last_step` (bigint); and **`macaw_auth_recovery_codes`** (`Macaw.Auth.Native.RecoveryCodeRecord`, [11 §6](11-native-totp.md#auth-totp-recovery)): `id`; `user_id` referencing the users with `on_delete: :delete_all` (not null); `code_hash` binary (not null); `inserted_at` only; a **unique index on `(user_id, code_hash)`**;
 4. **`create_macaw_auth_throttle`:** `macaw_auth_throttle` (`Macaw.Auth.Native.ThrottleRecord`, [10 §6](10-native-throttle.md#auth-throttle-table)), no `id`: `kind` and `subject` (not null) under a **unique index on `(kind, subject)`**, which a check, a failure's upsert and a success each find their rows by; `failures` integer (not null); `last_failure_ms` bigint (not null, milliseconds of the system clock outgrow 32 bits) under a plain index, for the sweep. No foreign key: an address or a name has no user row;
 5. **`add_macaw_auth_external_id`:** on `macaw_auth_users`, `external_id` (a string, nil for a local user), a directory user's id in its one spelling ([06 §6](06-native-sources.md#auth-external-id)), and each id an earlier release kept in `extra` moved into it (§5).
+6. **`add_macaw_auth_recovery_code_scheme`:** on `macaw_auth_recovery_codes`, `scheme` (an integer, not null, default 1), so each row there is marked as holding a plain SHA-256, every new code being written 2, the keyed hash ([11 §6](11-native-totp.md#auth-totp-recovery)).
 
 **A release that adds a table adds a file,** after the others; it never changes one a host has already run. So a host on an earlier release runs the task again and gets only the new files (§3): from 0.4, the throttle's and the external id's, in that order. **A release that changes how stored values are spelled adds a file too,** rewriting the rows a host has (the external id's, §5).
 
 **They work on Postgres and SQLite alike:** the array columns are `{:array, :string}`, a native array on Postgres and JSON text on SQLite (which ecto_sqlite3 encodes and decodes for an array field itself); no query looks inside them. The external id's rewrite reads and writes rows through `Ecto.Query` on the table (no schema), its `extra` loaded and dumped as `:map`, so it is the same code on both.
 
 ```test:migrations-write
-the task writes five files named <14 digits>_create_macaw_auth_users.exs, _create_macaw_auth_sessions.exs, _add_macaw_auth_second_factor.exs, _create_macaw_auth_throttle.exs and _add_macaw_auth_external_id.exs, in that order by name, defining MyApp.Repo.Migrations.CreateMacawAuthUsers, …CreateMacawAuthSessions, …AddMacawAuthSecondFactor, …CreateMacawAuthThrottle and …AddMacawAuthExternalId, and says "* creating <path>" for each
+the task writes six files named <14 digits>_create_macaw_auth_users.exs, _create_macaw_auth_sessions.exs, _add_macaw_auth_second_factor.exs, _create_macaw_auth_throttle.exs, _add_macaw_auth_external_id.exs and _add_macaw_auth_recovery_code_scheme.exs, in that order by name, defining MyApp.Repo.Migrations.CreateMacawAuthUsers, …CreateMacawAuthSessions, …AddMacawAuthSecondFactor, …CreateMacawAuthThrottle, …AddMacawAuthExternalId and …AddMacawAuthRecoveryCodeScheme, and says "* creating <path>" for each
 ```
 
 ```test:migrations-tables
 the migrated test database has exactly the users (external_id among them), sessions, recovery-code and throttle columns listed, the unique indexes on username, token_hash, (user_id, code_hash) and (kind, subject), the throttle's plain index on last_failure_ms, both foreign keys to macaw_auth_users with ON DELETE CASCADE, and none from the throttle
 ```
 
+```test:migrations-recovery-scheme
+a recovery code stored before the scheme's migration has scheme 1 after it, its hash unchanged
+```
+
 ## 3. Only the missing ones {#auth-migrations-missing}
 
-A file counts as present when the directory holds any `*_<name>.exs`. **The task writes only the files not yet there:** a host that has the users and sessions migrations gets the second factor's, the throttle's and the external id's added after them, a host that has the first three (0.4) gets the throttle's and the external id's, one that has the first four the external id's alone, and **a host that has all five is refused** (`"<dir> already has the macaw_auth migrations (create_macaw_auth_users, create_macaw_auth_sessions, add_macaw_auth_second_factor, create_macaw_auth_throttle, add_macaw_auth_external_id)"`), so no table or column is ever created twice.
+
+A file counts as present when the directory holds any `*_<name>.exs`. **The task writes only the files not yet there:** a host that has the users and sessions migrations gets the second factor's and the later ones added after them, a host that has the first three (0.4) gets the throttle's and the later ones, one that has the first five the recovery-code scheme's alone, and **a host that has all six is refused** (`"<dir> already has the macaw_auth migrations (create_macaw_auth_users, create_macaw_auth_sessions, add_macaw_auth_second_factor, create_macaw_auth_throttle, add_macaw_auth_external_id, add_macaw_auth_recovery_code_scheme)"`), so no table or column is ever created twice.
 
 ```test:migrations-refuse-again
-running the task a second time raises "already has the macaw_auth migrations" and the directory still holds five files
+running the task a second time raises "already has the macaw_auth migrations" and the directory still holds six files
 ```
 
 ```test:migrations-only-missing

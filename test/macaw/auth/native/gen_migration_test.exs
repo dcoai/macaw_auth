@@ -18,8 +18,8 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
   end
 
   @tag verifies: "migrations-write"
-  test "writes the five migrations, in order, naming the repo", %{dir: dir} do
-    [users, sessions, factor, throttle, external_id] =
+  test "writes the six migrations, in order, naming the repo", %{dir: dir} do
+    [users, sessions, factor, throttle, external_id, scheme] =
       Migration.run(["--repo", "MyApp.Repo", "--migrations-path", dir])
 
     assert Path.basename(users) =~ ~r/^\d{14}_create_macaw_auth_users\.exs$/
@@ -31,13 +31,18 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
     assert Path.basename(sessions) < Path.basename(factor)
     assert Path.basename(factor) < Path.basename(throttle)
     assert Path.basename(throttle) < Path.basename(external_id)
+    assert Path.basename(scheme) =~ ~r/^\d{14}_add_macaw_auth_recovery_code_scheme\.exs$/
+    assert Path.basename(external_id) < Path.basename(scheme)
     assert File.read!(users) =~ "defmodule MyApp.Repo.Migrations.CreateMacawAuthUsers do"
     assert File.read!(sessions) =~ "defmodule MyApp.Repo.Migrations.CreateMacawAuthSessions do"
     assert File.read!(factor) =~ "defmodule MyApp.Repo.Migrations.AddMacawAuthSecondFactor do"
     assert File.read!(throttle) =~ "defmodule MyApp.Repo.Migrations.CreateMacawAuthThrottle do"
     assert File.read!(external_id) =~ "defmodule MyApp.Repo.Migrations.AddMacawAuthExternalId do"
 
-    for path <- [users, sessions, factor, throttle, external_id],
+    assert File.read!(scheme) =~
+             "defmodule MyApp.Repo.Migrations.AddMacawAuthRecoveryCodeScheme do"
+
+    for path <- [users, sessions, factor, throttle, external_id, scheme],
         do: assert_received({:mix_shell, :info, ["* creating " <> ^path]})
   end
 
@@ -49,7 +54,7 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
       Migration.run(["--repo", "MyApp.Repo", "--migrations-path", dir])
     end
 
-    assert length(File.ls!(dir)) == 5
+    assert length(File.ls!(dir)) == 6
   end
 
   @tag verifies: "migrations-only-missing"
@@ -57,7 +62,7 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
     [users | rest] = Migration.run(["--repo", "MyApp.Repo", "--migrations-path", dir])
     Enum.each(rest, &File.rm!/1)
 
-    assert [sessions, factor, throttle, external_id] =
+    assert [sessions, factor, throttle, external_id, scheme] =
              Migration.run(["--repo", "MyApp.Repo", "--migrations-path", dir])
 
     assert Path.basename(sessions) =~ ~r/_create_macaw_auth_sessions\.exs$/
@@ -67,9 +72,9 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
     assert Path.wildcard(Path.join(dir, "*_create_macaw_auth_users.exs")) == [users]
 
     # With the users and sessions migrations, the second factor's and the later ones.
-    Enum.each([factor, throttle, external_id], &File.rm!/1)
+    Enum.each([factor, throttle, external_id, scheme], &File.rm!/1)
 
-    assert [again, throttle, external_id] =
+    assert [again, throttle, external_id, scheme] =
              Migration.run(["--repo", "MyApp.Repo", "--migrations-path", dir])
 
     assert Path.basename(again) =~ ~r/_add_macaw_auth_second_factor\.exs$/
@@ -78,20 +83,20 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
     assert Path.wildcard(Path.join(dir, "*_create_macaw_auth_sessions.exs")) == [sessions]
 
     # A host on 0.4 (the three earlier ones) gets the throttle's and the external id's.
-    Enum.each([throttle, external_id], &File.rm!/1)
+    Enum.each([throttle, external_id, scheme], &File.rm!/1)
 
-    assert [throttle, external_id] =
+    assert [throttle, external_id, scheme] =
              Migration.run(["--repo", "MyApp.Repo", "--migrations-path", dir])
 
     assert Path.basename(throttle) =~ ~r/_create_macaw_auth_throttle\.exs$/
     assert Path.basename(throttle) > Path.basename(again)
 
-    # A host with the throttle's gets only the external id's, after it.
-    File.rm!(external_id)
+    # A host with the external id's gets only the recovery-code scheme's, after it.
+    File.rm!(scheme)
 
     assert [only] = Migration.run(["--repo", "MyApp.Repo", "--migrations-path", dir])
-    assert Path.basename(only) =~ ~r/_add_macaw_auth_external_id\.exs$/
-    assert Path.basename(only) > Path.basename(throttle)
+    assert Path.basename(only) =~ ~r/_add_macaw_auth_recovery_code_scheme\.exs$/
+    assert Path.basename(only) > Path.basename(external_id)
   end
 
   @tag verifies: "migrations-configured-repo"
@@ -116,7 +121,7 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
       |> Migration.run()
       |> Enum.map(&seconds/1)
 
-    assert versions == Enum.map(1..5, &(DateTime.to_unix(ahead) + &1))
+    assert versions == Enum.map(1..6, &(DateTime.to_unix(ahead) + &1))
   end
 
   defp version(%DateTime{} = at), do: Calendar.strftime(at, "%Y%m%d%H%M%S")
@@ -167,7 +172,7 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
              ).rows
 
     assert columns("macaw_auth_recovery_codes") ==
-             Enum.sort(~w(id user_id code_hash inserted_at))
+             Enum.sort(~w(id user_id code_hash scheme inserted_at))
 
     assert unique_index?("macaw_auth_recovery_codes", "user_id_code_hash")
 
@@ -215,8 +220,8 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
       File.mkdir_p!(dir)
 
       written = File.cd!(dir, fn -> Migration.run(["--repo", "MyApp.Repo"]) end)
-      assert length(written) == 5
-      assert length(File.ls!(Path.join(dir, "priv/repo/migrations"))) == 5
+      assert length(written) == 6
+      assert length(File.ls!(Path.join(dir, "priv/repo/migrations"))) == 6
 
       assert_raise Mix.Error, ~r/unknown option: .*--frob/, fn ->
         Migration.run(["--frob", "--migrations-path", Path.join(dir, "other")])
@@ -257,7 +262,8 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
       )
 
       assert column("macaw_auth_sessions", "second_factor_passed") == [[1, "true"]]
-      not_null.("macaw_auth_recovery_codes", ~w(user_id code_hash))
+      not_null.("macaw_auth_recovery_codes", ~w(user_id code_hash scheme))
+      assert column("macaw_auth_recovery_codes", "scheme") == [[1, "1"]]
       not_null.("macaw_auth_throttle", ~w(kind subject failures last_failure_ms))
 
       assert Repo.query!(
@@ -265,7 +271,7 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
              ).rows == [[1]]
 
       # The arrays are {:array, :string}: JSON text here, a list again when read.
-      [users, sessions, _, throttle, external_id] =
+      [users, sessions, _, throttle, external_id, _] =
         Migration.run(["--repo", "MyApp.Repo", "--migrations-path", dir])
 
       assert File.read!(users) =~ "add :roles, {:array, :string}, null: false"
@@ -290,23 +296,24 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
     end
 
     @tag verifies: "auth-migrations-missing"
-    test "any *_<name>.exs counts as present; the refusal names the five", %{dir: dir} do
+    test "any *_<name>.exs counts as present; the refusal names the six", %{dir: dir} do
       File.mkdir_p!(dir)
       File.write!(Path.join(dir, "hosts_create_macaw_auth_users.exs"), "")
 
-      assert [sessions, factor, throttle, external_id] =
+      assert [sessions, factor, throttle, external_id, scheme] =
                Migration.run(["--repo", "MyApp.Repo", "--migrations-path", dir])
 
       assert sessions =~ "_create_macaw_auth_sessions.exs"
       assert factor =~ "_add_macaw_auth_second_factor.exs"
       assert throttle =~ "_create_macaw_auth_throttle.exs"
       assert external_id =~ "_add_macaw_auth_external_id.exs"
+      assert scheme =~ "_add_macaw_auth_recovery_code_scheme.exs"
 
       assert_raise Mix.Error,
                    "#{dir} already has the macaw_auth migrations " <>
                      "(create_macaw_auth_users, create_macaw_auth_sessions, " <>
                      "add_macaw_auth_second_factor, create_macaw_auth_throttle, " <>
-                     "add_macaw_auth_external_id)",
+                     "add_macaw_auth_external_id, add_macaw_auth_recovery_code_scheme)",
                    fn -> Migration.run(["--repo", "MyApp.Repo", "--migrations-path", dir]) end
     end
 
@@ -319,7 +326,7 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
 
       before = DateTime.to_unix(DateTime.utc_now())
 
-      [first, second, third, fourth, fifth] =
+      [first, second, third, fourth, fifth, sixth] =
         Migration.run(["--repo", "MyApp.Repo", "--migrations-path", dir])
 
       later = DateTime.to_unix(DateTime.utc_now())
@@ -329,12 +336,13 @@ defmodule Mix.Tasks.MacawAuth.Gen.MigrationTest do
       assert seconds(third) == seconds(first) + 2
       assert seconds(fourth) == seconds(first) + 3
       assert seconds(fifth) == seconds(first) + 4
+      assert seconds(sixth) == seconds(first) + 5
 
       # A second run within the same moment still runs after what is there.
-      Enum.each([second, third, fourth, fifth], &File.rm!/1)
+      Enum.each([second, third, fourth, fifth, sixth], &File.rm!/1)
       before = DateTime.to_unix(DateTime.utc_now())
 
-      [again, next, then, last] =
+      [again, next, then, last, _] =
         Migration.run(["--repo", "MyApp.Repo", "--migrations-path", dir])
 
       later = DateTime.to_unix(DateTime.utc_now())
