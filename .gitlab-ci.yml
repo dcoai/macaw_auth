@@ -138,3 +138,15 @@ models:
   stage: test
   script:
     - mix auth.verify
+
+# A flake shows itself (ci/stress.exs, the family's copy, dco-tek/macaw/macaw#280): the
+# weekly schedule whose variable STRESS is true runs the suite 18 times, six at once, each
+# with its own seed, and a failed run names the seed that reproduces it. It is the `test`
+# job, with its services and variables, run only on that schedule.
+stress:
+  extends: test
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $STRESS == "true"
+  script:
+    - elixir ci/stress.exs --self-test
+    - elixir ci/stress.exs
