@@ -66,20 +66,23 @@ audit:
   script:
     - elixir ci/advisories.exs
 
+# The rules for tests and state (ci/rules.exs, the family's copy, dco-tek/macaw/macaw#280),
+# replacing ci/no_timing.exs and ci/no_sleep.exs (the conformance kit is test code here):
+# no clock timing code, sleep or atom count in test code, and no application environment
+# read in lib/, outside ci/rules_allowlist.exs, each entry counted. The self-test first.
+rules:
+  image: $ELIXIR_IMAGE
+  stage: check
+  script:
+    - elixir ci/rules.exs --self-test
+    - elixir ci/rules.exs
+
 spec-links:
   image: $ELIXIR_IMAGE
   stage: check
   script:
     - elixir ci/spec_links.exs --self-test
     - elixir ci/spec_links.exs
-
-# No test waits on the clock (ci/no_sleep.exs): no `Process.sleep` or
-# `:timer.sleep` in test/ or the conformance kit; an injected clock instead.
-no-sleep:
-  image: $ELIXIR_IMAGE
-  stage: check
-  script:
-    - elixir ci/no_sleep.exs
 
 # Errors are values (spec/00 §6): no raise, throw or exit in lib/ outside the reasoned
 # allowlist ci/raises_allowlist.exs (ci/raises.exs, the family's copy, #21).
@@ -88,16 +91,6 @@ raises:
   stage: check
   script:
     - elixir ci/raises.exs
-
-# No test times its code (ci/no_timing.exs): no `:timer.tc`, monotonic clock
-# or perf counter in test/ or the conformance kit; a claim about time is
-# checked by the work that runs. The self-test first: planted timings must fail.
-no-timing:
-  image: $ELIXIR_IMAGE
-  stage: check
-  script:
-    - elixir ci/no_timing.exs --self-test
-    - elixir ci/no_timing.exs
 
 test:
   extends: .elixir
