@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **CI: the family's scripts are current, and every branch pipeline self-tests the stress runner** (#108, dco-tek/macaw/macaw#313, dco-tek/macaw/macaw_data#420). `ci/raises.exs`, `ci/rules.exs` and `ci/stress.exs` are re-vendored from the family reference: rules now refuses a module defined after a test file's test module, raises attributes a quote's raise to where it lands, and stress tells a run's pid from `/proc/PID`, else `ps`, else reports that it can't, never crashing. The `stress-self-test` job runs `elixir ci/stress.exs --self-test` on the stress job's image in every branch pipeline.
 - **Security, dependencies:** the lock takes phoenix 1.8.17, phoenix_live_view 1.2.15 and plug 1.20.4, for EEF-CVE-2026-128361 and EEF-CVE-2026-129344 (phoenix), EEF-CVE-2026-126334 (phoenix_live_view) and EEF-CVE-2026-120287 (plug); mix.exs's requirements are unchanged (#110, #109).
 - **Fixed, new migration:** a directory id over 127 bytes, its hex past `varchar(255)`, raised at that user's every sign-in on Postgres: with `id_attr: :dn`, an ordinary Active Directory DN. **Run `mix macaw_auth.gen.migration`:** `widen_macaw_auth_external_id` makes the column text, and changes nothing on SQLite (#96, #93).
 - **Fixed:** a value in a user's `extra` that JSON or `jsonb` can't hold raised from the write, on invalid text on either database and on a NUL on Postgres, so a directory entry could crash a sign-in. It is now the changeset's error on `:extra`, and from a directory `:invalid_entry`, as spec 06 §4 promised (#95, #92).

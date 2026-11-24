@@ -22,6 +22,13 @@
 #
 #   Application.get_env   fetch_env   fetch_env!   compile_env   compile_env!   get_all_env
 #
+# Rule 1, order: a test file (test/**/*_test.exs) defines no module after its test module,
+# the first module that does `use ExUnit.Case`. ExUnit starts an async test module as soon
+# as it is loaded, so its tests can run before the rest of the file has defined a helper
+# module they call (macaw_frame#102). A helper module goes before the test module, or into
+# test/support/ when it's shared; a later test module of its own is fine. This one has no
+# allowlist: a trailing module is always moved, never kept.
+#
 # Test code is every file under test/, and a file under lib/ the allowlist names as test
 # code that ships, such as a conformance kit; such a file is held to both rules.
 #
@@ -84,6 +91,59 @@ defmodule Rules do
       {:error, {meta, message, token}} ->
         {:error, "#{file}:#{line(meta)}: does not parse: #{message}#{token}"}
     end
+  end
+
+  @doc """
+  The modules a test file's source defines after its test module, the first top-level
+  module that does `use ExUnit.Case`: `[%{module:, line:, after:}]` in line order, where
+  `after` names the test module. A later test module isn't one of them, and a source that
+  doesn't parse has none, since `scan/3` reports it.
+  """
+  def trailing(source, file) do
+    case Code.string_to_quoted(source, file: file, columns: false) do
+      {:ok, ast} ->
+        case Enum.split_while(top_level(ast), &(not test_module?(&1))) do
+          {_before, []} ->
+            []
+
+          {_before, [{:defmodule, _meta, [test | _]} | rest]} ->
+            for {kind, meta, [name | _]} = form <- rest,
+                kind in [:defmodule, :defprotocol, :defimpl],
+                not test_module?(form),
+                do: %{module: module_name(name), line: meta[:line], after: module_name(test)}
+        end
+
+      {:error, _} ->
+        []
+    end
+  end
+
+  defp top_level({:__block__, _, forms}), do: forms
+  defp top_level(form), do: [form]
+
+  defp test_module?({:defmodule, _, [_name, [do: body]]}),
+    do:
+      Enum.any?(
+        top_level(body),
+        &match?({:use, _, [{:__aliases__, _, [:ExUnit, :Case]} | _]}, &1)
+      )
+
+  defp test_module?(_form), do: false
+
+  defp module_name({:__aliases__, _, parts}), do: Enum.join(parts, ".")
+  defp module_name(name), do: Macro.to_string(name)
+
+  defp test_file?("test/" <> _ = file), do: String.ends_with?(file, "_test.exs")
+  defp test_file?(_file), do: false
+
+  @doc "One line per module defined after its file's test module, from `%{file => trailing}`."
+  def order(trailing) do
+    Enum.sort(
+      for {file, modules} <- trailing, m <- modules do
+        "#{file}: #{m.module} at line #{m.line} is defined after the test module #{m.after}, " <>
+          "so an async test can run before it exists; define it before the test module or in test/support/"
+      end
+    )
   end
 
   defp line(meta) when is_list(meta), do: meta[:line]
@@ -227,7 +287,14 @@ defmodule Rules do
           end
         end)
 
-      case Enum.sort(unparsed) ++ Enum.sort(kit_problems) ++ check(found, file_scopes, uses) do
+      trailing =
+        for {rel, _scope} <- file_scopes,
+            test_file?(rel),
+            into: %{},
+            do: {rel, trailing(File.read!(Path.join(dir, rel)), rel)}
+
+      case Enum.sort(unparsed) ++
+             Enum.sort(kit_problems) ++ order(trailing) ++ check(found, file_scopes, uses) do
         [] -> {:ok, map_size(found), length(entries)}
         problems -> {:error, problems}
       end
@@ -302,6 +369,43 @@ defmodule Rules do
       def e, do: Application.compile_env!(:app, :y)
     end
     '''
+
+    trailing_helper = ~S'''
+    defmodule AgreeTest do
+      use ExUnit.Case, async: true
+      test "agree", do: assert(Helpers.same?(1, 1))
+    end
+
+    defmodule Helpers do
+      def same?(a, b), do: a == b
+    end
+
+    defimpl String.Chars, for: Helpers do
+      def to_string(_), do: "helpers"
+    end
+    '''
+
+    helper_first = ~S'''
+    defmodule Helpers do
+      def same?(a, b), do: a == b
+    end
+
+    defmodule AgreeTest do
+      use ExUnit.Case, async: true
+      defmodule Inner, do: def(x, do: 1)
+      test "agree", do: assert(Helpers.same?(1, 1))
+      defp same?(a, b), do: a == b
+    end
+
+    defmodule OtherTest do
+      use ExUnit.Case
+      test "other", do: assert(true)
+    end
+    '''
+
+    trailing_of = fn source ->
+      Enum.map(trailing(source, "test/a_test.exs"), &{&1.module, &1.line, &1.after})
+    end
 
     calls = fn source, scopes -> elem(scan(source, "x.ex", scopes), 1) |> Enum.map(& &1.call) end
     one = fn file, call, line -> %{file => [%{call: call, line: line}]} end
@@ -378,6 +482,21 @@ defmodule Rules do
        )},
       {"an entry for a call not banned in its file fails",
        match?([_ | _], check(%{}, %{}, [use.("lib/a.ex", "Process.sleep", 1)]))},
+      {"a module after the test module is found, an impl included",
+       trailing_of.(trailing_helper) ==
+         [{"Helpers", 6, "AgreeTest"}, {"String.Chars", 10, "AgreeTest"}]},
+      {"a helper before the test module, a nested module and a later test module pass",
+       trailing_of.(helper_first) == []},
+      {"a file with no test module has no trailing module",
+       trailing_of.("defmodule A do\nend\ndefmodule B do\nend\n") == []},
+      {"each trailing module is one problem, named by its file and line",
+       match?(
+         [
+           "test/a_test.exs: Helpers at line 6 is defined after the test module AgreeTest" <> _,
+           _
+         ],
+         order(%{"test/a_test.exs" => trailing(trailing_helper, "test/a_test.exs")})
+       )},
       {"a test-code file in lib/ may allowlist a test call",
        check(one.("lib/kit.ex", "Process.sleep", 3), %{"lib/kit.ex" => [:test, :lib]}, [
          use.("lib/kit.ex", "Process.sleep", 1)

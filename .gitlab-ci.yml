@@ -143,6 +143,13 @@ models:
 # weekly schedule whose variable STRESS is true runs the suite 18 times, six at once, each
 # with its own seed, and a failed run names the seed that reproduces it. It is the `test`
 # job, with its services and variables, run only on that schedule.
+# The stress script's self-test on every branch pipeline, on the stress job's image, so a
+# script that can't run there fails the MR, not the weekly schedule (dco-tek/macaw/macaw_data#420).
+stress-self-test:
+  extends: test
+  script:
+    - elixir ci/stress.exs --self-test
+
 stress:
   extends: test
   rules:
