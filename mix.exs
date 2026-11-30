@@ -59,10 +59,15 @@ defmodule Macaw.Auth.MixProject do
 
   defp deps do
     [
-      {:macaw_plug, "~> 0.2.0"},
       # The release side of <app>-ctl's protocol (Macaw.Host.Release), for the
-      # user commands' release entry points (macaw_compose#75).
-      {:macaw_host, "~> 0.3.0"},
+      # user commands' release entry points (macaw_compose#75), and the request plugs a host
+      # runs ahead of ours (Macaw.Plug.ClientIp), which merged in from macaw_plug
+      # (dco-tek/macaw/macaw#478 decision 6b, #114, #115). Pinned by commit to its main at
+      # macaw_host#54's merge until the release carrying it; Hex ~> then. CI fetches it with
+      # the job's token, which macaw_host's job token allowlist names this project for.
+      {:macaw_host,
+       git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_host.git",
+       ref: "657d6f47dc6576fe8b9f2b509a6cc979b57f0ff3"},
       {:plug, "~> 1.16"},
       {:telemetry, "~> 1.2"},
       {:nimble_totp, "~> 1.0"},

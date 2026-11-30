@@ -52,8 +52,11 @@ defmodule Macaw.Auth.ApplicationTest do
         do: assert(elem(deps[dep], 0) == requirement, inspect(dep))
 
     for dep <- [:plug, :telemetry, :ecto_sql, :nimble_totp], do: assert(Map.has_key?(deps, dep))
-    assert deps.macaw_plug == {"~> 0.2.0"}
-    assert deps.macaw_host == {"~> 0.3.0"}
+    # The plugs are macaw_host's now (#114, #115): macaw_plug is no dependency.
+    refute Map.has_key?(deps, :macaw_plug)
+    assert {[git: git, ref: _ref]} = deps.macaw_host
+    assert git =~ "dco-tek/macaw/macaw_host.git"
+    assert Code.ensure_loaded?(Macaw.Plug.ClientIp)
 
     for dep <- [:bcrypt_elixir, :argon2_elixir],
         do: assert(elem(deps[dep], 1)[:optional] == true)
@@ -70,7 +73,7 @@ defmodule Macaw.Auth.ApplicationTest do
              Enum.map(Map.keys(deps), & &1) ==
              Enum.sort([:logger, :crypto, :eldap, :ssl, :public_key])
 
-    # No LDAP library: :eldap, OTP's. And no module of the library calls macaw_plug.
+    # No LDAP library: :eldap, OTP's. And no module of the library calls the request plugs.
     refute Map.has_key?(deps, :exldap) or Map.has_key?(deps, :paddle)
 
     for module <- Application.spec(:macaw_auth, :modules) do

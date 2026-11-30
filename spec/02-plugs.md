@@ -21,7 +21,7 @@ end
 ```
 
 - **`fetch_session` comes first:** the signed-in session's id is kept in the session.
-- **`Macaw.Plug.ClientIp` runs before these,** so a session records, and the throttle counts, the client's address, not a proxy's ([macaw_plug 01 §4](https://github.com/dcoai/macaw_plug/blob/main/spec/01-client-ip.md#plug-client-ip-call)).
+- **`Macaw.Plug.ClientIp` runs before these,** so a session records, and the throttle counts, the client's address, not a proxy's ([macaw_host 10](https://github.com/dcoai/macaw_host/blob/main/spec/10-client-ip.md)).
 - **`fetch_flash` runs before `require_role/2` and `authorize/2`,** or their refusal goes home without saying why (§4).
 - **Forgery protection is the pipeline's** (#29): `log_in/3`, `log_out/1`, `verify_second_factor/2`, `enroll_second_factor/2` and `complete_step/2` change who is signed in, so a host reaches them only by a state-changing method (`post`, `delete`) behind `protect_from_forgery`; without it a forged sign-in (into the attacker's account) or sign-out is one cross-site request away. `log_out/1` refuses a `GET` itself (§7).
 
