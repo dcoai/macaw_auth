@@ -54,8 +54,9 @@ defmodule Macaw.Auth.ApplicationTest do
     for dep <- [:plug, :telemetry, :ecto_sql, :nimble_totp], do: assert(Map.has_key?(deps, dep))
     # The plugs are macaw_host's now (#114, #115): macaw_plug is no dependency.
     refute Map.has_key?(deps, :macaw_plug)
-    assert {[git: git, ref: _ref]} = deps.macaw_host
-    assert git =~ "dco-tek/macaw/macaw_host.git"
+    # From Hex, which refuses a package with a git dependency (macaw#478 step 9, #117).
+    assert {requirement} = deps.macaw_host
+    assert {:ok, _} = Version.parse_requirement(requirement)
     assert Code.ensure_loaded?(Macaw.Plug.ClientIp)
 
     for dep <- [:bcrypt_elixir, :argon2_elixir],

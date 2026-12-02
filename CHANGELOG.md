@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.6.0 (2026-12-02)
 
-- **Dependencies: the request plugs come from macaw_host; macaw_plug is dropped** (#115, #114, dco-tek/macaw/macaw#478 decision 6b). macaw_plug merged into macaw_host under the same names (`Macaw.Plug.ClientIp`, `Macaw.Plug.RateLimit`, `Macaw.Plug.SecurityHeaders`). macaw_auth takes them from macaw_host, pinned by git to its main at macaw_host#54's merge until its release. No code changed. A host that listed macaw_plug only for these plugs can drop it too.
+Breaking for a host's dependencies: macaw_plug is dropped, and the request plugs come from `macaw_host ~> 0.4.0` (dco-tek/macaw/macaw#478). A long list of security fixes and hardening, several of them breaking; read each **Breaking** entry below.
+
+- **Dependencies: the request plugs come from macaw_host; macaw_plug is dropped** (#115, #114, #117, dco-tek/macaw/macaw#478 decision 6b). macaw_plug merged into macaw_host under the same names (`Macaw.Plug.ClientIp`, `Macaw.Plug.RateLimit`, `Macaw.Plug.SecurityHeaders`). macaw_auth takes them from macaw_host, `~> 0.4.0` from Hex; CI fetches nothing with the job's token. No code changed. A host that listed macaw_plug only for these plugs can drop it too.
 - **CI: the family's scripts are current, and every branch pipeline self-tests the stress runner** (#108, dco-tek/macaw/macaw#313, dco-tek/macaw/macaw_data#420). `ci/raises.exs`, `ci/rules.exs` and `ci/stress.exs` are re-vendored from the family reference: rules now refuses a module defined after a test file's test module, raises attributes a quote's raise to where it lands, and stress tells a run's pid from `/proc/PID`, else `ps`, else reports that it can't, never crashing. The `stress-self-test` job runs `elixir ci/stress.exs --self-test` on the stress job's image in every branch pipeline.
 - **Security, dependencies:** the lock takes phoenix 1.8.17, phoenix_live_view 1.2.15 and plug 1.20.4, for EEF-CVE-2026-128361 and EEF-CVE-2026-129344 (phoenix), EEF-CVE-2026-126334 (phoenix_live_view) and EEF-CVE-2026-120287 (plug); mix.exs's requirements are unchanged (#110, #109).
 - **Fixed, new migration:** a directory id over 127 bytes, its hex past `varchar(255)`, raised at that user's every sign-in on Postgres: with `id_attr: :dn`, an ordinary Active Directory DN. **Run `mix macaw_auth.gen.migration`:** `widen_macaw_auth_external_id` makes the column text, and changes nothing on SQLite (#96, #93).
